@@ -2480,7 +2480,7 @@ private struct FolderListMenuPresenter: NSViewRepresentable {
         private var preferredEdge: NSRectEdge
         private weak var anchorView: NSView?
         private var isShowing = false
-        private var isInterruptingAutohide = false
+        private let dockHold = DockHold()
         private var folderURLByMenuID: [ObjectIdentifier: URL] = [:]
         private var inlineItemLimit: Int = 60
 
@@ -2502,7 +2502,7 @@ private struct FolderListMenuPresenter: NSViewRepresentable {
 
             anchorView = view
             isShowing = true
-            beginAutohideInterruption(for: view)
+            dockHold.begin(for: view)
             folderURLByMenuID.removeAll()
             inlineItemLimit = Self.computeInlineItemLimit(
                 for: view.window?.screen ?? NSScreen.main,
@@ -2510,7 +2510,7 @@ private struct FolderListMenuPresenter: NSViewRepresentable {
             )
             let menu = buildMenu(for: tile.url, title: tile.displayName)
             popUp(menu: menu, in: view)
-            endAutohideInterruption()
+            dockHold.end()
             isShowing = false
 
             DispatchQueue.main.async { [isPresented] in
@@ -2520,7 +2520,7 @@ private struct FolderListMenuPresenter: NSViewRepresentable {
         }
 
         func close() {
-            endAutohideInterruption()
+            dockHold.end()
             isShowing = false
             folderURLByMenuID.removeAll()
         }
@@ -2668,17 +2668,6 @@ private struct FolderListMenuPresenter: NSViewRepresentable {
             menu.popUp(positioning: nil, at: anchor, in: view)
         }
 
-        private func beginAutohideInterruption(for view: NSView) {
-            guard !isInterruptingAutohide else { return }
-            (view.window as? MainWindow)?.beginInteraction()
-            isInterruptingAutohide = true
-        }
-
-        private func endAutohideInterruption() {
-            guard isInterruptingAutohide else { return }
-            (anchorView?.window as? MainWindow)?.endInteraction()
-            isInterruptingAutohide = false
-        }
     }
 }
 
@@ -2744,7 +2733,7 @@ private struct FolderPopoverPresenter: NSViewRepresentable {
         private var preferredEdge: NSRectEdge
         private var lastContentSize = NSSize(width: 320, height: 240)
         private weak var anchorView: NSView?
-        private var isInterruptingAutohide = false
+        private let dockHold = DockHold()
         private var globalClickMonitor: Any?
         private var localClickMonitor: Any?
         private var dragEndSubscription: AnyCancellable?
@@ -2791,7 +2780,7 @@ private struct FolderPopoverPresenter: NSViewRepresentable {
         func show(relativeTo view: NSView) {
             guard view.window != nil, !popover.isShown else { return }
             anchorView = view
-            beginAutohideInterruption(for: view)
+            dockHold.begin(for: view)
             updateContentSize(lastContentSize)
             popover.show(relativeTo: anchorRect(in: view.bounds), of: view, preferredEdge: preferredEdge)
             installClickAwayMonitors()
@@ -2801,14 +2790,14 @@ private struct FolderPopoverPresenter: NSViewRepresentable {
         func close() {
             removeClickAwayMonitors()
             cancelDragEndSubscription()
-            endAutohideInterruption()
+            dockHold.end()
             popover.performClose(nil)
         }
 
         func popoverDidClose(_ notification: Notification) {
             removeClickAwayMonitors()
             cancelDragEndSubscription()
-            endAutohideInterruption()
+            dockHold.end()
             guard isPresented.wrappedValue else { return }
             DispatchQueue.main.async { [isPresented] in
                 isPresented.wrappedValue = false
@@ -2881,18 +2870,6 @@ private struct FolderPopoverPresenter: NSViewRepresentable {
                     isPresented.wrappedValue = false
                 }
             }
-        }
-
-        private func beginAutohideInterruption(for view: NSView) {
-            guard !isInterruptingAutohide else { return }
-            (view.window as? MainWindow)?.beginInteraction()
-            isInterruptingAutohide = true
-        }
-
-        private func endAutohideInterruption() {
-            guard isInterruptingAutohide else { return }
-            (anchorView?.window as? MainWindow)?.endInteraction()
-            isInterruptingAutohide = false
         }
 
         private func updateContentSize(_ size: CGSize) {
