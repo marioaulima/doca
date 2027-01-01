@@ -20,24 +20,36 @@ NAME="Doca Local Signing"
 KEYCHAIN="$HOME/Library/Keychains/doca-signing.keychain-db"
 SERVICE="doca-signing-keychain"
 
+WORK="$(mktemp -d)"
+CREATING=""
+SEARCH_LIST=()
+cleanup() {
+  rm -rf "$WORK"
+  # A half-made keychain would make every later run fail.
+  if [ -n "$CREATING" ]; then security delete-keychain "$KEYCHAIN" 2>/dev/null || true; fi
+  if [ "${#SEARCH_LIST[@]}" -gt 0 ]; then security list-keychains -d user -s "${SEARCH_LIST[@]}"; fi
+}
+trap cleanup EXIT
+
 create_identity() {
-  local work password
-  work="$(mktemp -d)"
-  trap 'rm -rf "$work"' RETURN
+  local work="$WORK" password
   password="$(openssl rand -hex 24)"
 
   /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
     -keyout "$work/key.pem" -out "$work/cert.pem" -subj "/CN=$NAME" \
     -addext "keyUsage=critical,digitalSignature" \
-    -addext "extendedKeyUsage=critical,codeSigning" 2>/dev/null
+    -addext "extendedKeyUsage=critical,codeSigning" 2>"$work/openssl.log" \
+    || { cat "$work/openssl.log" >&2; return 1; }
   /usr/bin/openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" \
     -out "$work/identity.p12" -passout "pass:$password"
 
+  CREATING=1
   security create-keychain -p "$password" "$KEYCHAIN"
   security add-generic-password -U -a "$USER" -s "$SERVICE" -w "$password"
   security unlock-keychain -p "$password" "$KEYCHAIN"
   security import "$work/identity.p12" -k "$KEYCHAIN" -P "$password" -T /usr/bin/codesign >/dev/null
   security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$KEYCHAIN" >/dev/null
+  CREATING=""
   echo "Created the local certificate \"$NAME\"."
 }
 
@@ -46,10 +58,8 @@ security unlock-keychain -p "$(security find-generic-password -s "$SERVICE" -w)"
 
 # codesign only finds identities in keychains on the search list, so ours joins
 # the list while signing and leaves it again on exit.
-SEARCH_LIST=()
 while IFS= read -r line; do SEARCH_LIST+=("$line"); done \
   < <(security list-keychains -d user | sed -E 's/^ *"(.*)"$/\1/' | grep -vF "$KEYCHAIN")
-trap 'security list-keychains -d user -s "${SEARCH_LIST[@]}"' EXIT
 security list-keychains -d user -s "${SEARCH_LIST[@]}" "$KEYCHAIN"
 
 HASH="$(security find-certificate -c "$NAME" -Z "$KEYCHAIN" | awk '/SHA-1/ {print $NF}')"

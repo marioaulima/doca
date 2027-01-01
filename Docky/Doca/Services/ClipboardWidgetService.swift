@@ -89,8 +89,7 @@ final class ClipboardWidgetService {
         guard !restricted, changeCount != lastChangeCount else { return }
         lastChangeCount = changeCount
 
-        let types = (pasteboard.types ?? []).map(\.rawValue)
-            + (pasteboard.pasteboardItems ?? []).flatMap(\.types).map(\.rawValue)
+        let types = Self.types(of: pasteboard)
         // Checked before the contents are read at all.
         guard ClipboardHistory.mayRecord(types: types), let content = Self.content(of: pasteboard) else { return }
         // Something else was copied while reading, so the types may not belong
@@ -99,7 +98,16 @@ final class ClipboardWidgetService {
             lastChangeCount = nil
             return
         }
-        history.record(content, types: types, at: .now)
+        // An app may mark its copy as secret a moment after writing it, which
+        // does not count as a new copy.
+        let typesAfterReading = Self.types(of: pasteboard)
+        guard ClipboardHistory.mayRecord(types: typesAfterReading) else { return }
+        history.record(content, types: typesAfterReading, at: .now)
+    }
+
+    private static func types(of pasteboard: NSPasteboard) -> [String] {
+        (pasteboard.types ?? []).map(\.rawValue)
+            + (pasteboard.pasteboardItems ?? []).flatMap(\.types).map(\.rawValue)
     }
 
     private static func content(of pasteboard: NSPasteboard) -> ClipboardHistory.Content? {

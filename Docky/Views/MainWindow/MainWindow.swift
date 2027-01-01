@@ -875,8 +875,20 @@ final class MainWindow: NSPanel {
     /// crosses it on the way from the edge to the dock, which must not count
     /// as leaving.
     private var edgeGapZone: CGRect {
-        guard edgeGap > 0, !doca.isFloating, let chrome = chromeScreenFrame() else { return .null }
-        let gap = edgeGap + 1
+        guard let chrome = chromeScreenFrame() else { return .null }
+        let gap: CGFloat
+        if doca.isFloating {
+            guard let display = targetScreen()?.frame else { return .null }
+            gap = switch layout.snapshot.position {
+            case .bottom: chrome.minY - display.minY + 1
+            case .top: display.maxY - chrome.maxY + 1
+            case .left: chrome.minX - display.minX + 1
+            case .right: display.maxX - chrome.maxX + 1
+            }
+        } else {
+            gap = edgeGap > 0 ? edgeGap + 1 : 0
+        }
+        guard gap > 0 else { return .null }
         return switch layout.snapshot.position {
         case .bottom: CGRect(x: chrome.minX, y: chrome.minY - gap, width: chrome.width, height: gap)
         case .top: CGRect(x: chrome.minX, y: chrome.maxY, width: chrome.width, height: gap)

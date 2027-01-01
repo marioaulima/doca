@@ -35,6 +35,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if SettingsSnapshotRenderer.runIfRequested() { return }
         if GallerySnapshotRenderer.runIfRequested() { return }
         if LayoutSettingsSnapshotRenderer.runIfRequested() { return }
+        if DockSnapshotRenderer.runIfRequested() { return }
         #endif
 
         // Not plain `.userInitiated`: that also disables idle system sleep,
@@ -330,7 +331,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationWillTerminate(_ aNotification: Notification) {
-        if SystemDockVisibilityService.shared.hasSnapshot {
+        if SystemDockVisibilityService.shared.hidesDock {
             SystemDockVisibilityService.shared.restore()
         }
         if let appNapActivity {
@@ -753,7 +754,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 ])
             }
 
-            let dockyKeys = dict.filter { $0.key.hasPrefix("docky.") }
+            let isOwnKey = { (key: String) in key.hasPrefix("docky.") || key.hasPrefix("doca.") }
+            let dockyKeys = dict.filter { isOwnKey($0.key) }
             guard !dockyKeys.isEmpty else {
                 throw NSError(domain: "DockyDebugOverride", code: 2, userInfo: [
                     NSLocalizedDescriptionKey: "No docky.* keys found in \(url.lastPathComponent)."
@@ -768,7 +770,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             guard confirm.runModal() == .alertFirstButtonReturn else { return }
 
             let defaults = UserDefaults.standard
-            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("docky.") {
+            for key in defaults.dictionaryRepresentation().keys where isOwnKey(key) {
                 defaults.removeObject(forKey: key)
             }
             for (key, value) in dockyKeys {

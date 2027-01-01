@@ -4583,7 +4583,7 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
             return nil
         }
 
-        return try? JSONDecoder().decode([WidgetPlacement].self, from: data)
+        return JSONDecoder.decodeReadable(WidgetPlacement.self, from: data)?.elements
     }
 
     private static func decodeAppWidgetDisplays(from data: Data?) -> [AppWidgetDisplay]? {
@@ -4591,7 +4591,7 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
             return nil
         }
 
-        return try? JSONDecoder().decode([AppWidgetDisplay].self, from: data)
+        return JSONDecoder.decodeReadable(AppWidgetDisplay.self, from: data)?.elements
     }
 
     private static func decodeAppIconOverrides(from data: Data?) -> [AppIconOverride]? {
@@ -4631,7 +4631,7 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
             return nil
         }
 
-        return try? JSONDecoder().decode([PinnedTileItem].self, from: data)
+        return JSONDecoder.decodeReadable(PinnedTileItem.self, from: data)?.elements
     }
 
     private static func decodeTrailingItems(from data: Data?) -> [TrailingTileItem]? {
@@ -4639,7 +4639,7 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
             return nil
         }
 
-        return try? JSONDecoder().decode([TrailingTileItem].self, from: data)
+        return JSONDecoder.decodeReadable(TrailingTileItem.self, from: data)?.elements
     }
 
     private static func normalizedBundleIdentifiers(_ bundleIdentifiers: [String]) -> [String] {

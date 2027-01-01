@@ -16,7 +16,7 @@ import UniformTypeIdentifiers
 struct WidgetsSettingsView: View {
     @Bindable private var prefs = DockyPreferences.shared
     @State private var entries: [WidgetEntry] = []
-    @State private var marketplaceState: MarketplaceState = .loading
+    @State private var marketplaceState: MarketplaceState = .notLoaded
     @State private var hasPendingChanges = false
     @State private var bundleURLPendingDeletion: URL?
     @State private var installErrorMessage: String?
@@ -30,7 +30,6 @@ struct WidgetsSettingsView: View {
         .navigationTitle("Widget Store")
         .onAppear {
             refresh()
-            loadMarketplace()
         }
         .confirmationDialog(
             "Delete this widget?",
@@ -139,6 +138,14 @@ struct WidgetsSettingsView: View {
     @ViewBuilder
     private var marketplaceSection: some View {
         switch marketplaceState {
+        case .notLoaded:
+            // Docky's author runs the site, so nothing is sent there unasked.
+            LabeledContent {
+                Button("Show Widgets") { loadMarketplace() }
+            } label: {
+                Text("Browse Docky's widget store")
+                Text("Connects to getdocky.com. Its widgets are made by other people and run inside Doca.")
+            }
         case .loading:
             HStack {
                 ProgressView()
@@ -505,6 +512,7 @@ private struct WidgetEntry: Identifiable {
 }
 
 private enum MarketplaceState {
+    case notLoaded
     case loading
     case loaded([MarketplaceWidget])
     case failed(String)
