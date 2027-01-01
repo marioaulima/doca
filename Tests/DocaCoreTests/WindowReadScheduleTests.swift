@@ -139,4 +139,33 @@ import Testing
         #expect(schedule.finish(ticket: old, failed: false) == .ignore)
         #expect(schedule.finish(ticket: new, failed: false) == .apply(next: .none))
     }
+
+    @Test func anAppIsStuckUntilItAnswersARead() throws {
+        var schedule = WindowReadSchedule()
+        let ticket = try startRead(&schedule)
+        #expect(!schedule.isStuck)
+        _ = schedule.finish(ticket: ticket, failed: true)
+        #expect(schedule.isStuck)
+        let next = try startRead(&schedule)
+        #expect(schedule.isStuck)
+        #expect(schedule.finish(ticket: next, failed: false) == .apply(next: .none))
+        #expect(!schedule.isStuck)
+    }
+
+    @Test func aReadFromBeforeTheAppGotStuckDoesNotClearIt() throws {
+        var schedule = WindowReadSchedule()
+        let ticket = try startRead(&schedule)
+        schedule.callTimedOut()
+        #expect(schedule.finish(ticket: ticket, failed: false) == .discard(next: .read(ticket: 2)))
+        #expect(schedule.isStuck)
+        _ = schedule.finish(ticket: 2, failed: false)
+        #expect(!schedule.isStuck)
+    }
+
+    @Test func hidingAStuckAppDoesNotMakeItAnswer() {
+        var schedule = WindowReadSchedule()
+        schedule.callTimedOut()
+        schedule.cancel()
+        #expect(schedule.isStuck)
+    }
 }
