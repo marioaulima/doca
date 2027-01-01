@@ -167,9 +167,8 @@ private let settingsSections: [SettingsSection] = [
     SettingsSection(id: "system", title: "System", panes: [
         .behaviorLaunch,
         .behaviorSystemDock,
-        .permissions,
-        .updates
-    ]),
+        .permissions
+    ] + (AppUpdateService.isConfigured ? [.updates] : [])),
     SettingsSection(id: "support", title: "Support", panes: [
         .feedback
     ])

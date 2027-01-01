@@ -987,7 +987,7 @@ final class WorkspaceService: ObservableObject {
 
             guard let shareableWindow = matchingShareableWindow(for: window, in: shareableContent.windows) else {
                 NSLog(
-                    "[Docky] App window preview: no shareable window for \(window.windowIdentifier) title=\(window.windowTitle) totalShareableWindows=\(shareableContent.windows.count)"
+                    "[Doca] App window preview: no shareable window for \(window.windowIdentifier) title=\(window.windowTitle) totalShareableWindows=\(shareableContent.windows.count)"
                 )
                 return nil
             }
@@ -1066,7 +1066,7 @@ final class WorkspaceService: ObservableObject {
             let shareableContent = try await shareableContentIncludingOffscreenWindows()
             guard let shareableWindow = matchingShareableWindow(for: window, in: shareableContent.windows) else {
                 NSLog(
-                    "[Docky] Minimized window preview: no shareable window for \(window.windowIdentifier) title=\(window.windowTitle) totalShareableWindows=\(shareableContent.windows.count)"
+                    "[Doca] Minimized window preview: no shareable window for \(window.windowIdentifier) title=\(window.windowTitle) totalShareableWindows=\(shareableContent.windows.count)"
                 )
                 return nil
             }

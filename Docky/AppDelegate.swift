@@ -33,7 +33,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // which would keep the Mac awake for as long as Docky runs.
         appNapActivity = ProcessInfo.processInfo.beginActivity(
             options: .userInitiatedAllowingIdleSystemSleep,
-            reason: "Docky is the dock and must respond immediately"
+            reason: "Doca is the dock and must respond immediately"
         )
 
         // Bound every AX call to 1s so a hung app can't stall the main run loop.
@@ -84,14 +84,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// Handles two entry points:
     ///  - Double-clicking a `.dockytheme` bundle (or `.zip` of one) in
     ///    Finder → imports each via `ThemeManager` and opens Settings.
-    ///  - `docky://<host>/<path>` deep links from automation tools
+    ///  - `doca://<host>/<path>` deep links from automation tools
     ///    (BTT, Raycast, Shortcuts, Stream Deck, ...). See
     ///    `handleDockyURL` for the routing table.
     func application(_ application: NSApplication, open urls: [URL]) {
         guard !urls.isEmpty else { return }
 
-        let dockyURLs = urls.filter { $0.scheme == "docky" }
-        let themeURLs = urls.filter { $0.scheme != "docky" }
+        let dockyURLs = urls.filter { $0.scheme == "doca" }
+        let themeURLs = urls.filter { $0.scheme != "doca" }
 
         for url in dockyURLs {
             handleDockyURL(url)
@@ -128,15 +128,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    /// Routes a `docky://` URL to the matching handler.
+    /// Routes a `doca://` URL to the matching handler.
     ///
     /// Routing table:
-    ///  - `docky://install-widget?url=<https://...>` — Widget Store install.
-    ///  - `docky://launchpad[/show|/hide|/toggle]` — launchpad overlay.
-    ///  - `docky://start-menu[/show|/hide|/toggle]` — start menu overlay.
-    ///  - `docky://dock[/show|/hide|/toggle]` — flips `autohidesWindow`.
-    ///  - `docky://profile/next` or `/previous` — cycle the active profile.
-    ///  - `docky://profile/<id-or-name>` or `?id=…` / `?name=…` — set the
+    ///  - `doca://install-widget?url=<https://...>` — Widget Store install.
+    ///  - `doca://launchpad[/show|/hide|/toggle]` — launchpad overlay.
+    ///  - `doca://start-menu[/show|/hide|/toggle]` — start menu overlay.
+    ///  - `doca://dock[/show|/hide|/toggle]` — flips `autohidesWindow`.
+    ///  - `doca://profile/next` or `/previous` — cycle the active profile.
+    ///  - `doca://profile/<id-or-name>` or `?id=…` / `?name=…` — set the
     ///    active profile directly.
     ///
     /// Bare host with no path defaults to toggle for the overlay actions.
@@ -239,7 +239,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    /// `docky://install-widget?url=<downloadURL>`. A widget is native code we
+    /// `doca://install-widget?url=<downloadURL>`. A widget is native code we
     /// load in-process, so this path is off by default and confirmed before any
     /// download, naming the source host. Manual installs stay open.
     private func handleInstallWidgetURL(_ url: URL) {
@@ -269,9 +269,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
                 let alert = NSAlert()
                 alert.messageText = "Widget installed"
-                alert.informativeText = "Restart Docky to start using \(downloadURL.lastPathComponent)."
+                alert.informativeText = "Restart Doca to start using \(downloadURL.lastPathComponent)."
                 alert.alertStyle = .informational
-                alert.addButton(withTitle: "Restart Docky")
+                alert.addButton(withTitle: "Restart Doca")
                 alert.addButton(withTitle: "Later")
                 if alert.runModal() == .alertFirstButtonReturn {
                     NSApp.terminate(nil)
@@ -291,7 +291,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func presentLinkInstallsDisabledAlert() {
         let alert = NSAlert()
         alert.messageText = "Installing widgets from links is off"
-        alert.informativeText = "For safety, Docky won't install a widget from a link until you turn this on in Settings › Widget Store."
+        alert.informativeText = "For safety, Doca won't install a widget from a link until you turn this on in Settings › Widget Store."
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Open Settings")
         alert.addButton(withTitle: "Cancel")
@@ -305,7 +305,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func confirmLinkInstall(host: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Install a widget from “\(host)”?"
-        alert.informativeText = "Widgets are native plugins that run inside Docky with the same access Docky has — Accessibility, Automation, files, and more. Docky can't verify what a widget does. Only continue if you trust this source."
+        alert.informativeText = "Widgets are native plugins that run inside Doca with the same access Doca has — Accessibility, Automation, files, and more. Doca can't verify what a widget does. Only continue if you trust this source."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Download & Install")
@@ -423,7 +423,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item.target = self
         }
 
-        if appMenu?.item(withTitle: "Check for Updates…") == nil {
+        if AppUpdateService.isConfigured, appMenu?.item(withTitle: "Check for Updates…") == nil {
             let item = NSMenuItem(
                 title: "Check for Updates…",
                 action: #selector(checkForUpdates(_:)),
@@ -526,9 +526,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
 
         let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.title = "Docky"
+        statusItem.button?.title = "Doca"
 
-        let debugMenu = NSMenu(title: "Docky")
+        let debugMenu = NSMenu(title: "Doca")
         let snapshotItem = NSMenuItem(
             title: "Show Dock Preferences and Settings",
             action: #selector(showDebugSnapshot(_:)),
@@ -586,7 +586,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         showOnboardingItem.target = self
 
         let overrideSettingsItem = NSMenuItem(
-            title: "Override Docky Settings with plist…",
+            title: "Override Doca Settings with plist…",
             action: #selector(overrideSettingsWithPlist(_:)),
             keyEquivalent: ""
         )
@@ -614,7 +614,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         checkForUpdatesItem.target = self
 
         let quitItem = NSMenuItem(
-            title: "Quit Docky",
+            title: "Quit Doca",
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )
@@ -751,7 +751,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
             let confirm = NSAlert()
             confirm.messageText = "Override \(dockyKeys.count) docky.* keys?"
-            confirm.informativeText = "Existing docky.* UserDefaults will be cleared first, then replaced with the values from \(url.lastPathComponent). Docky will relaunch after."
+            confirm.informativeText = "Existing docky.* UserDefaults will be cleared first, then replaced with the values from \(url.lastPathComponent). Doca will relaunch after."
             confirm.addButton(withTitle: "Override and Relaunch")
             confirm.addButton(withTitle: "Cancel")
             guard confirm.runModal() == .alertFirstButtonReturn else { return }
@@ -808,7 +808,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let dockSettings = DockSettingsService.shared
 
         return [
-            "Docky Preferences",
+            "Doca Preferences",
             "---------------",
             "tileVerticalPadding: \(preferences.tileVerticalPadding)",
             "tileSpacing: \(preferences.tileSpacing)",

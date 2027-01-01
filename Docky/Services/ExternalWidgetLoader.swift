@@ -141,7 +141,7 @@ final class ExternalWidgetLoader {
             .appendingPathComponent("Library/Application Support")
 
         return appSupport
-            .appendingPathComponent("Docky", isDirectory: true)
+            .appendingPathComponent("Doca", isDirectory: true)
             .appendingPathComponent("Widgets", isDirectory: true)
     }
 

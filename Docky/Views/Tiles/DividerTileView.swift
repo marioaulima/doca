@@ -61,7 +61,7 @@ struct DividerTileView: View {
                 SettingsNavigator.shared.requestPane(id: "feedback")
             },
             .divider,
-            .action(String(localized: "About Docky")) {
+            .action(String(localized: "About Doca")) {
                 NSApp.activate(ignoringOtherApps: true)
                 NSApp.orderFrontStandardAboutPanel(nil)
             },
@@ -69,7 +69,7 @@ struct DividerTileView: View {
                 (NSApp.delegate as? AppDelegate)?.showSettingsWindow(nil)
             },
             .divider,
-            .action(String(localized: "Quit Docky"), isDestructive: true) {
+            .action(String(localized: "Quit Doca"), isDestructive: true) {
                 NSApp.terminate(nil)
             }
         ]

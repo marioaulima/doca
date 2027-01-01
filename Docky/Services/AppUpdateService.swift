@@ -7,26 +7,18 @@ import Combine
 import Foundation
 import Sparkle
 
-private final class AppUpdateFeedDelegate: NSObject, SPUUpdaterDelegate {
-    let fallbackFeedURLString: String
-
-    init(fallbackFeedURLString: String) {
-        self.fallbackFeedURLString = fallbackFeedURLString
-    }
-
-    func feedURLString(for updater: SPUUpdater) -> String? {
-        if let feedURL = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
-           !feedURL.isEmpty {
-            return feedURL
-        }
-
-        return fallbackFeedURLString
-    }
-}
-
 final class AppUpdateService: ObservableObject {
     static let shared = AppUpdateService()
-    static let feedURLString = "https://getdocky.com/releases/appcast.xml"
+
+    /// Sparkle runs only when the build ships its own feed and signing key.
+    /// Doca ships neither yet, and must never fall back to Docky's feed:
+    /// an update from there would replace Doca with Docky.
+    static let isConfigured: Bool = {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let feed = info["SUFeedURL"] as? String ?? ""
+        let key = info["SUPublicEDKey"] as? String ?? ""
+        return !feed.isEmpty && !key.isEmpty
+    }()
 
     @Published private(set) var canCheckForUpdates: Bool
     @Published var automaticallyChecksForUpdates: Bool {
@@ -51,7 +43,6 @@ final class AppUpdateService: ObservableObject {
     }
 
     let updaterController: SPUStandardUpdaterController
-    private let feedDelegate: AppUpdateFeedDelegate
 
     private var updater: SPUUpdater {
         updaterController.updater
@@ -60,19 +51,19 @@ final class AppUpdateService: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     private init() {
-        feedDelegate = AppUpdateFeedDelegate(fallbackFeedURLString: Self.feedURLString)
-
         updaterController = SPUStandardUpdaterController(
-            startingUpdater: true,
-            updaterDelegate: feedDelegate,
+            startingUpdater: Self.isConfigured,
+            updaterDelegate: nil,
             userDriverDelegate: nil
         )
 
         let updater = updaterController.updater
-        canCheckForUpdates = updater.canCheckForUpdates
+        canCheckForUpdates = Self.isConfigured && updater.canCheckForUpdates
         automaticallyChecksForUpdates = updater.automaticallyChecksForUpdates
         automaticallyDownloadsUpdates = updater.automaticallyDownloadsUpdates
         updateCheckInterval = updater.updateCheckInterval
+
+        guard Self.isConfigured else { return }
 
         updater.publisher(for: \.canCheckForUpdates)
             .receive(on: RunLoop.main)
@@ -104,11 +95,12 @@ final class AppUpdateService: ObservableObject {
     }
 
     func checkForUpdates() {
+        guard Self.isConfigured else { return }
         updater.checkForUpdates()
     }
 
     func checkForUpdatesInBackground() {
-        guard automaticallyChecksForUpdates, canCheckForUpdates else { return }
+        guard Self.isConfigured, automaticallyChecksForUpdates, canCheckForUpdates else { return }
         updater.checkForUpdatesInBackground()
     }
 }
