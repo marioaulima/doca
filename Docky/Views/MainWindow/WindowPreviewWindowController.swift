@@ -37,7 +37,7 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
     private var hostingView: NSHostingView<AnyView>?
     /// Where the open preview points to, to fit it again when cards come and go.
     private var anchor: (sourceFrame: CGRect, preferredEdge: NSRectEdge)?
-    private var windowCountSubscription: AnyCancellable?
+    private var subscriptions: Set<AnyCancellable> = []
 
     private init() {
         let window = NSWindow(
@@ -54,11 +54,18 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         super.init(window: window)
 
         // `receive(on:)` because `@Published` sends before the value is set.
-        windowCountSubscription = WindowPreviewService.shared.$windows
+        WindowPreviewService.shared.$windows
             .map(\.count)
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.fitToContent() }
+            .store(in: &subscriptions)
+        WindowPreviewService.shared.$isContextMenuPresented
+            .removeDuplicates()
+            .filter { !$0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.contextMenuClosed() }
+            .store(in: &subscriptions)
     }
 
     @available(*, unavailable)
@@ -96,7 +103,7 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         preferredEdge: NSRectEdge,
         dock: DockLayoutService
     ) -> Bool {
-        guard let window else { return false }
+        guard let window, !WindowPreviewService.shared.isContextMenuPresented else { return false }
 
         let didLoad = WindowPreviewService.shared.present(
             forBundleIdentifiers: bundleIDs,
@@ -117,6 +124,8 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         if self.dock !== dock { endDockVisibilityHoldIfNeeded() }
         self.dock = dock
         currentTileID = sourceTileID
+        // The pointer may not have been reported leaving the previous preview.
+        isPreviewHovered = false
         currentBundleIdentifier = bundleIDs.count == 1 ? bundleIDs.first : nil
         activeSourceTileID = sourceTileID
         pendingDismissTask?.cancel()
@@ -232,17 +241,29 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         }
     }
 
+    /// The pointer is in the preview or in a menu opened from it.
+    private var isInUse: Bool {
+        isPreviewHovered || WindowPreviewService.shared.isContextMenuPresented
+    }
+
     func requestDismiss(sourceTileID: String) {
         guard currentTileID == sourceTileID else { return }
-        guard !isPreviewHovered else { return }
+        guard !isInUse else { return }
 
         pendingDismissTask?.cancel()
         pendingDismissTask = Task { @MainActor in
             try? await Task.sleep(for: Self.dismissGrace)
             guard !Task.isCancelled else { return }
-            guard self.currentTileID == sourceTileID, !self.isPreviewHovered else { return }
+            guard self.currentTileID == sourceTileID, !self.isInUse else { return }
             self.dismiss(sourceTileID: sourceTileID)
         }
+    }
+
+    private func contextMenuClosed() {
+        guard let currentTileID, let window else { return }
+        // The menu may have kept the pointer's exit to itself.
+        if !window.frame.contains(NSEvent.mouseLocation) { isPreviewHovered = false }
+        requestDismiss(sourceTileID: currentTileID)
     }
 
     fileprivate func setPreviewHovered(_ isHovered: Bool, sourceTileID: String) {
