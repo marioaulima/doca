@@ -90,9 +90,13 @@ nonisolated struct PomodoroSession: Codable, Equatable, Sendable {
         self = PomodoroSession()
     }
 
+    /// When a phase that nobody started gives way to a new cycle.
+    var staleDate: Date? {
+        timer == nil ? lastPhaseEnd.map { $0 + Self.staleInterval } : nil
+    }
+
     mutating func beginNewCycleIfStale(at now: Date) {
-        guard timer == nil, let lastPhaseEnd,
-              now.timeIntervalSince(lastPhaseEnd) >= Self.staleInterval else { return }
+        guard let staleDate, now >= staleDate else { return }
         reset()
     }
 
