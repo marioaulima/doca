@@ -233,6 +233,14 @@ struct TileContainerView: View {
             sizing: tileSizing,
             magnification: magnificationState.slot(for: tile.id)
         )
+            .overlay(alignment: .topLeading) {
+                if editMode.isActive, TileRemoval.canRemove(tile) {
+                    TileRemoveBadge(tileName: TileRemoval.name(of: tile), tileSize: effectiveTileSize) {
+                        TileRemoval.remove(tile)
+                    }
+                    .padding(position.isVertical ? .leading : .top, (tileHeight - effectiveTileSize) / 2)
+                }
+            }
             .opacity(isHiddenForActiveDrag(tileID: tile.id) ? 0 : 1)
             .background(alignment: .topLeading) {
                 GeometryReader { proxy in
