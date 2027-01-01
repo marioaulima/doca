@@ -3743,7 +3743,8 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
         static let enablesShelveMode = false
         static let shelveHidesFinder = true
         static let shelveHidesTrash = true
-        static let hidesRecentApps = false
+        // A closed app that is not pinned leaves the dock at once.
+        static let hidesRecentApps = true
         static let hidesProfileStrip = false
         static let appTileFrontmostClickBehavior: AppTileFrontmostClickBehavior = .none
         static let activeIndicatorShape: DockTileIndicatorShape = .dot

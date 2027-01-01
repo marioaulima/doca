@@ -17,15 +17,17 @@ struct AppTileView: View {
     /// only applies to real app overrides.
     var iconOverridePaddingFraction: CGFloat? = nil
     @Bindable private var preferences = DockyPreferences.shared
-    @ObservedObject private var workspace = WorkspaceService.shared
-    @ObservedObject private var windowRegistry = WindowRegistry.shared
+
+    private var status: AppTileStatus {
+        TileStatusStore.shared.app(tile.bundleIdentifier)
+    }
 
     private var isRunning: Bool {
-        workspace.isRunning(bundleIdentifier: tile.bundleIdentifier)
+        status.isRunning
     }
 
     private var isHidden: Bool {
-        workspace.isHidden(bundleIdentifier: tile.bundleIdentifier)
+        status.isHidden
     }
 
     /// Idle = running with no windows left open. Only trustworthy with
@@ -33,7 +35,7 @@ struct AppTileView: View {
     /// running app would read as windowless.
     private var isIdle: Bool {
         guard isRunning, PermissionsService.shared.accessibility == .granted else { return false }
-        return windowRegistry.windows(forBundleIdentifier: tile.bundleIdentifier).isEmpty
+        return !status.hasWindows
     }
 
     private var isDimmed: Bool {

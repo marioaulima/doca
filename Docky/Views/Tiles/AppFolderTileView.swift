@@ -16,8 +16,7 @@ struct AppFolderTileView: View {
     @Environment(\.dockLayout) private var layout
     @Bindable private var preferences = DockyPreferences.shared
     @ObservedObject private var store = TileStore.shared
-    @ObservedObject private var workspace = WorkspaceService.shared
-    @ObservedObject private var dockBadges = DockBadgeService.shared
+    private let status = TileStatusStore.shared
 
     init(
         tile: AppFolderTile,
@@ -29,8 +28,6 @@ struct AppFolderTileView: View {
         self.suppressesGroupedOpenedBackdrop = suppressesGroupedOpenedBackdrop
         self._preferences = Bindable(wrappedValue: DockyPreferences.shared)
         self._store = ObservedObject(wrappedValue: TileStore.shared)
-        self._workspace = ObservedObject(wrappedValue: WorkspaceService.shared)
-        self._dockBadges = ObservedObject(wrappedValue: DockBadgeService.shared)
     }
 
     var openedAppCount: Int {
@@ -47,7 +44,7 @@ struct AppFolderTileView: View {
         }
 
         return tile.apps.count { app in
-            workspace.isRunning(bundleIdentifier: app.bundleIdentifier)
+            status.app(app.bundleIdentifier).isRunning
         }
     }
 
@@ -294,7 +291,7 @@ struct AppFolderTileView: View {
     private func previewBadge(forBundleIdentifier bundleIdentifier: String) -> some View {
         if preferences.showsAppBadges,
            preferences.folderBadgeMode == .perApp,
-           let badge = dockBadges.badge(forBundleIdentifier: bundleIdentifier) {
+           let badge = status.app(bundleIdentifier).badge {
             switch preferences.folderBadgePreviewStyle {
             case .dot:
                 DockBadgeDotView(scale: 1.35, verticalOffsetFactor: -0.20)

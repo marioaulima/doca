@@ -28,18 +28,14 @@ struct TileView: View {
     private let dockSettings = DockSettingsService.shared
     @Environment(\.dockLayout) private var layout
     @Bindable private var preferences = DockyPreferences.shared
-    @ObservedObject private var workspace = WorkspaceService.shared
+    private let status = TileStatusStore.shared
     // Not an @ObservedObject: media state is read only inside context-menu
     // and tap closures (never during `body`). Observing it here would
     // re-render every tile on each MediaRemote snapshot — which arrives
     // continuously while audio plays. Reach the shared instance directly.
     private var mediaPlayback: MediaPlaybackService { .shared }
-    @ObservedObject private var editMode = DockEditModeService.shared
-    @ObservedObject private var widgetExpansion = WidgetExpansionWindowController.shared
-    @ObservedObject private var dockDrag = DockDragService.shared
     @State private var isHovering = false
     @State private var isTooltipPresented = false
-    @State private var tooltipDelayTask: Task<Void, Never>?
     @State private var globalTileFrame: CGRect = .zero
     @State private var isFolderPopoverPresented = false
     @State private var isFolderListMenuPresented = false
@@ -50,9 +46,6 @@ struct TileView: View {
     @State private var folderSnapshot: FolderContentsSnapshot = .loaded([])
     @State private var lastFolderPopoverDismissedAt: TimeInterval = 0
     @State private var windowPreviewDelayTask: Task<Void, Never>?
-    @ObservedObject private var windowPreview = WindowPreviewWindowController.shared
-    @ObservedObject private var tilePress = TilePressService.shared
-    @ObservedObject private var dockBadges = DockBadgeService.shared
 
     private static let finderBundleIdentifier = "com.apple.finder"
     private static let folderPopoverRetapGuardInterval: TimeInterval = 0.25
@@ -72,16 +65,15 @@ struct TileView: View {
         self.isTrashDropTarget = isTrashDropTarget
         self.renderedTileSize = renderedTileSize
         self._preferences = Bindable(wrappedValue: DockyPreferences.shared)
-        self._workspace = ObservedObject(wrappedValue: WorkspaceService.shared)
-        self._editMode = ObservedObject(wrappedValue: DockEditModeService.shared)
-        self._widgetExpansion = ObservedObject(wrappedValue: WidgetExpansionWindowController.shared)
-        self._dockDrag = ObservedObject(wrappedValue: DockDragService.shared)
-        self._dockBadges = ObservedObject(wrappedValue: DockBadgeService.shared)
     }
 
     /// Names this tile on this dock: the same tile can be on several.
     private var sourceID: String {
         layout.sourceID(for: tile.id)
+    }
+
+    private var activity: TileActivity {
+        status.activity(sourceID)
     }
 
     private func contextActions(modifierFlags: NSEvent.ModifierFlags) -> [ContextAction] {
@@ -388,7 +380,7 @@ struct TileView: View {
     /// tracked by `TilePressService`'s NSEvent monitor) or active
     /// drop-target. Drives the `.brightness` darken below.
     private var pressDarkenSignal: Bool {
-        participatesInPressDarken && (tilePress.pressedTileID == sourceID || isDocumentDropTarget)
+        participatesInPressDarken && (activity.isPressed || isDocumentDropTarget)
     }
 
     private var showsAppFolderDropBackdrop: Bool {
@@ -486,10 +478,10 @@ struct TileView: View {
     private var isFrontmostTile: Bool {
         switch tile.content {
         case .app(let app):
-            return workspace.isFrontmost(bundleIdentifier: app.bundleIdentifier)
+            return status.app(app.bundleIdentifier).isFrontmost
         case .appFolder(let folder):
             return folder.apps.contains { app in
-                workspace.isFrontmost(bundleIdentifier: app.bundleIdentifier)
+                status.app(app.bundleIdentifier).isFrontmost
             }
         case .folder, .launchpad, .startMenu, .widget, .smartStack, .spacer, .flexibleSpacer, .divider, .trash, .minimizedWindow:
             return false
@@ -504,7 +496,7 @@ struct TileView: View {
         guard preferences.showsAppBadges else { return nil }
         switch tile.content {
         case .app(let app):
-            return dockBadges.badge(forBundleIdentifier: app.bundleIdentifier)
+            return status.app(app.bundleIdentifier).badge
         case .appFolder(let folder):
             // In per-app mode the badges are painted on the individual
             // preview icons instead of rolled up here — but the grid
@@ -515,7 +507,7 @@ struct TileView: View {
                 return nil
             }
             let total = folder.apps.reduce(0) { sum, app in
-                sum + (dockBadges.badge(forBundleIdentifier: app.bundleIdentifier).flatMap(Int.init) ?? 0)
+                sum + (status.app(app.bundleIdentifier).badge.flatMap(Int.init) ?? 0)
             }
             return total > 0 ? String(total) : nil
         case .folder, .launchpad, .startMenu, .widget, .smartStack, .spacer, .flexibleSpacer, .divider, .trash, .minimizedWindow:
@@ -610,17 +602,17 @@ struct TileView: View {
             .onChange(of: isAppFolderListMenuPresented) { _ in
                 updateTooltipPresentation()
             }
-            .onChange(of: editMode.isActive) { isActive in
+            .onChange(of: status.isEditing) { isActive in
                 guard isActive else { return }
                 widgetExpansionTask?.cancel()
                 widgetExpansionTask = nil
                 WidgetExpansionWindowController.shared.dismiss(sourceTileID: sourceID)
             }
-            .onChange(of: windowPreview.activeSourceTileID) { _ in
+            .onChange(of: activity.showsWindowPreview) { _ in
                 updateTooltipPresentation()
             }
-            .onChange(of: dockDrag.springLoadedTileID) { springLoaded in
-                guard springLoaded == tile.id, dockDrag.targetLayout === layout else { return }
+            .onChange(of: activity.isSpringLoaded) { isSpringLoaded in
+                guard isSpringLoaded else { return }
                 switch tile.content {
                 case .appFolder:
                     if !isAppFolderPopoverPresented {
@@ -642,11 +634,11 @@ struct TileView: View {
                 )
 
                 if let tooltipTitle {
-                    TileTooltipPopoverPresenter(
+                    TileTooltipPresenter(
                         title: tooltipTitle,
                         isPresented: isTooltipPresented,
-                        preferredEdge: inwardPopoverEdge,
-                        repositionKey: effectiveTileSize
+                        edge: position,
+                        tileSize: effectiveTileSize
                     )
                     .allowsHitTesting(false)
                 }
@@ -806,12 +798,12 @@ struct TileView: View {
     private var showsRunningIndicator: Bool {
         switch tile.content {
         case .app(let app):
-            workspace.isRunning(bundleIdentifier: app.bundleIdentifier)
+            status.app(app.bundleIdentifier).isRunning
         case .minimizedWindow:
             false
         case .appFolder(let folder):
             folder.apps.contains { app in
-                workspace.isRunning(bundleIdentifier: app.bundleIdentifier)
+                status.app(app.bundleIdentifier).isRunning
             }
         case .launchpad, .startMenu, .widget, .smartStack, .folder, .spacer, .flexibleSpacer, .divider, .trash:
             false
@@ -1107,7 +1099,7 @@ struct TileView: View {
                     renderedSpan: renderedWidgetSpan(for: displayedWidget.effectiveSpan),
                     isWithinStack: false,
                     isExpanded: false,
-                    isExpandedPreviewOpen: widgetExpansion.activeSourceTileID == sourceID
+                    isExpandedPreviewOpen: activity.showsExpandedWidget
                 )
             } else {
                 AppTileView(
@@ -1153,7 +1145,7 @@ struct TileView: View {
                 renderedSpan: renderedWidgetSpan(for: widget.effectiveSpan),
                 isWithinStack: false,
                 isExpanded: false,
-                isExpandedPreviewOpen: widgetExpansion.activeSourceTileID == sourceID
+                isExpandedPreviewOpen: activity.showsExpandedWidget
             )
         case .smartStack(let stack):
             SmartStackTileView(
@@ -1245,7 +1237,7 @@ struct TileView: View {
 
         let bundleIDs = windowPreviewBundleIdentifiers
         guard !bundleIDs.isEmpty,
-              !editMode.isActive,
+              !status.isEditing,
               !isAppFolderPopoverPresented,
               !isAppFolderListMenuPresented
         else {
@@ -1331,7 +1323,7 @@ struct TileView: View {
               isHovering,
               let widget = expandableWidget,
               !isContextMenuPresented,
-              !editMode.isActive
+              !status.isEditing
         else {
             WidgetExpansionWindowController.shared.requestDismiss(sourceTileID: sourceID)
             return
@@ -1340,7 +1332,7 @@ struct TileView: View {
         widgetExpansionTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(max(0, preferences.widgetHoverPreviewDelay)))
             guard !Task.isCancelled else { return }
-            guard self.isHovering, !self.isContextMenuPresented, !self.editMode.isActive else { return }
+            guard self.isHovering, !self.isContextMenuPresented, !self.status.isEditing else { return }
             WidgetExpansionWindowController.shared.present(
                 widget: widget,
                 sourceTileID: sourceID,
@@ -1373,24 +1365,14 @@ struct TileView: View {
     }
 
     private func updateTooltipPresentation() {
-        tooltipDelayTask?.cancel()
-        tooltipDelayTask = nil
-
-        let shouldShow = isHovering
+        isTooltipPresented = isHovering
             && tooltipTitle != nil
             && !isFolderPopoverPresented
             && !isFolderListMenuPresented
             && !isAppFolderPopoverPresented
             && !isAppFolderListMenuPresented
             && !isContextMenuPresented
-            && windowPreview.activeSourceTileID != sourceID
-
-        guard shouldShow else {
-            isTooltipPresented = false
-            return
-        }
-
-        isTooltipPresented = true
+            && !activity.showsWindowPreview
     }
 
     private var tileContentKindDescription: String {
@@ -1834,6 +1816,11 @@ struct TileView: View {
             actions.append(.divider)
             actions.append(.action(String(localized: "Remove from Dock")) {
                 removeDockyTile()
+            })
+        } else if !isRunning {
+            actions.append(.divider)
+            actions.append(.action(String(localized: "Remove from Dock")) {
+                TileStore.shared.removeRecentApp(bundleIdentifier: app.bundleIdentifier)
             })
         }
 
@@ -2405,137 +2392,6 @@ struct TileView: View {
         }
     }
 
-}
-
-private struct TileTooltipView: View {
-    let title: String
-
-    var body: some View {
-        Text(title)
-            .font(.callout.weight(.medium))
-            .foregroundStyle(.primary)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .fixedSize()
-    }
-}
-
-private struct TileTooltipPopoverPresenter: NSViewRepresentable {
-    let title: String
-    let isPresented: Bool
-    let preferredEdge: NSRectEdge
-    /// Changes whenever the anchor view's bounds change (e.g., magnification
-    /// reshaping the tile under the cursor). Forces `updateNSView` to fire
-    /// so the popover can resync `positioningRect` to the new bounds ,
-    /// otherwise it stays pinned to the resting bounds captured at show
-    /// time and ends up under the magnified icon.
-    let repositionKey: CGFloat
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(title: title, preferredEdge: preferredEdge)
-    }
-
-    func makeNSView(context: Context) -> TooltipAnchorView {
-        TooltipAnchorView()
-    }
-
-    func updateNSView(_ nsView: TooltipAnchorView, context: Context) {
-        context.coordinator.update(title: title, preferredEdge: preferredEdge)
-
-        if isPresented {
-            context.coordinator.show(relativeTo: nsView)
-        } else {
-            context.coordinator.close()
-        }
-    }
-
-    static func dismantleNSView(_ nsView: TooltipAnchorView, coordinator: Coordinator) {
-        coordinator.close()
-    }
-
-    final class Coordinator {
-        private let hostingController = NSHostingController(rootView: TileTooltipView(title: ""))
-        private let popover = NSPopover()
-        private var preferredEdge: NSRectEdge
-        private var currentTitle: String
-
-        init(title: String, preferredEdge: NSRectEdge) {
-            self.preferredEdge = preferredEdge
-            self.currentTitle = title
-            hostingController.rootView = TileTooltipView(title: title)
-            popover.contentViewController = hostingController
-            popover.animates = false
-            popover.behavior = .applicationDefined
-            updateContentSize()
-        }
-
-        func update(title: String, preferredEdge: NSRectEdge) {
-            self.preferredEdge = preferredEdge
-            guard title != currentTitle else { return }
-            currentTitle = title
-            hostingController.rootView = TileTooltipView(title: title)
-            updateContentSize()
-            // NSPopover does not reliably recenter its pointer arrow when
-            // contentSize changes on a live popover, leaving the arrow
-            // offset from the (resized) bubble when the title width changes
-            // (e.g. folder rename). Close so the next show() reopens with
-            // the arrow correctly centered against the new bubble width.
-            if popover.isShown {
-                popover.close()
-            }
-        }
-
-        func show(relativeTo view: NSView) {
-            guard view.window != nil else { return }
-            let anchorRect = anchorRect(in: view.bounds)
-            if popover.isShown {
-                popover.positioningRect = anchorRect
-            } else {
-                popover.show(relativeTo: anchorRect, of: view, preferredEdge: preferredEdge)
-            }
-        }
-
-        func close() {
-            popover.performClose(nil)
-        }
-
-        private func updateContentSize() {
-            // sizeThatFits asks SwiftUI to measure the rootView for the given
-            // proposed size and works whether or not the hosting view is in a
-            // window. view.fittingSize is unreliable when the popover is
-            // hidden (e.g. while the grid popover is open), so a rename in
-            // that state would leave contentSize stale, and the next hover
-            // would show a bubble whose width didn't match its arrow.
-            let size = hostingController.sizeThatFits(
-                in: NSSize(width: CGFloat.greatestFiniteMagnitude,
-                           height: CGFloat.greatestFiniteMagnitude)
-            )
-            hostingController.preferredContentSize = size
-            popover.contentSize = size
-        }
-
-        private func anchorRect(in bounds: NSRect) -> NSRect {
-            switch preferredEdge {
-            case .minX:
-                NSRect(x: bounds.minX, y: bounds.midY - 0.5, width: 1, height: 1)
-            case .maxX:
-                NSRect(x: bounds.maxX - 1, y: bounds.midY - 0.5, width: 1, height: 1)
-            case .minY:
-                NSRect(x: bounds.midX - 0.5, y: bounds.minY, width: 1, height: 1)
-            case .maxY:
-                NSRect(x: bounds.midX - 0.5, y: bounds.maxY - 1, width: 1, height: 1)
-            @unknown default:
-                NSRect(x: bounds.midX - 0.5, y: bounds.maxY - 1, width: 1, height: 1)
-            }
-        }
-    }
-}
-
-private final class TooltipAnchorView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
 }
 
 private struct FolderListMenuPresenter: NSViewRepresentable {

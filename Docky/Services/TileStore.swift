@@ -774,6 +774,15 @@ final class TileStore: ObservableObject {
             expandedInlineAppFolderIDs.insert(folderID)
         }
 
+        // The list itself stays the same, only how the folder is drawn changes.
+        objectWillChange.send()
+        rebuildTiles()
+    }
+
+    /// Takes away a closed app that "recent apps" keeps in the dock.
+    func removeRecentApp(bundleIdentifier: String) {
+        guard !WorkspaceService.shared.isRunning(bundleIdentifier: bundleIdentifier) else { return }
+        displayedRunning.removeAll { $0.bundleIdentifier == bundleIdentifier }
         rebuildTiles()
     }
 
@@ -2241,7 +2250,9 @@ final class TileStore: ObservableObject {
         result.append(Tile(id: "divider:trailing", content: .divider))
         let trailing = trailingTiles(withInsertedMinimizedWindows: minimizedWindowTiles)
         result.append(contentsOf: hidesTrash ? trailing.filter { !Self.isTrash($0) } : trailing)
-        tiles = result.map(applyingAppWidgetDisplay(to:))
+        let rebuilt = result.map(applyingAppWidgetDisplay(to:))
+        // Publishing an equal list would redraw the whole dock for nothing.
+        if rebuilt != tiles { tiles = rebuilt }
     }
 
     /// Inserts every `layout.insertions` entry the active theme defines

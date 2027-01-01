@@ -31,6 +31,7 @@ final class TilePressService: ObservableObject {
 
     private var monitor: Any?
     private var hoveredTileID: String?
+    private var releaseCheck: Timer?
 
     private init() {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
@@ -50,8 +51,8 @@ final class TilePressService: ObservableObject {
     func registerHover(tileID: String, isHovering: Bool) {
         if isHovering {
             hoveredTileID = tileID
-        } else if hoveredTileID == tileID {
-            hoveredTileID = nil
+        } else {
+            clearHover(tileID: tileID)
         }
     }
 
@@ -60,20 +61,38 @@ final class TilePressService: ObservableObject {
             hoveredTileID = nil
         }
         if pressedTileID == tileID {
-            pressedTileID = nil
+            release()
         }
+    }
+
+    private func press(_ tileID: String?) {
+        pressedTileID = tileID
+        guard tileID != nil, releaseCheck == nil else { return }
+        // The mouse-up goes elsewhere when a menu, a drag or another app takes
+        // the pointer, and the tile used to stay dark until the next click.
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if NSEvent.pressedMouseButtons & 1 == 0 { self?.release() }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        releaseCheck = timer
+    }
+
+    private func release() {
+        releaseCheck?.invalidate()
+        releaseCheck = nil
+        if pressedTileID != nil { pressedTileID = nil }
     }
 
     private func handle(_ event: NSEvent) {
         switch event.type {
         case .leftMouseDown:
             Self.logger.info("leftMouseDown hovered=\(self.hoveredTileID ?? "nil", privacy: .public) clickCount=\(event.clickCount, privacy: .public) modifiers=\(event.modifierFlags.rawValue, privacy: .public)")
-            pressedTileID = hoveredTileID
+            press(hoveredTileID)
         case .leftMouseUp:
             Self.logger.info("leftMouseUp pressedTileID=\(self.pressedTileID ?? "nil", privacy: .public) clickCount=\(event.clickCount, privacy: .public)")
-            if pressedTileID != nil {
-                pressedTileID = nil
-            }
+            release()
         default:
             break
         }
