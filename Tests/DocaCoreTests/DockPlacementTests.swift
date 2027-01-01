@@ -1,0 +1,166 @@
+//
+//  DockPlacementTests.swift
+//  Doca
+//
+
+import CoreGraphics
+@testable import DocaCore
+import Testing
+
+struct DockPlacementTests {
+    /// A display that does not start at zero, with a 24 pt menu bar and
+    /// something 10 pt wide reserved on the left.
+    private static let screen = CGRect(x: 1000, y: -200, width: 1600, height: 900)
+    private static let visible = CGRect(x: 1010, y: -200, width: 1590, height: 876)
+
+    private func origin(
+        _ edge: DockEdge,
+        _ alignment: DockAlignment,
+        distance: CGFloat = 0,
+        size: CGSize? = nil
+    ) -> CGPoint {
+        DockPlacement.origin(
+            size: size ?? (edge.isVertical ? CGSize(width: 80, height: 400) : CGSize(width: 400, height: 80)),
+            screen: Self.screen,
+            visible: Self.visible,
+            edge: edge,
+            alignment: alignment,
+            edgeDistance: distance
+        )
+    }
+
+    // MARK: Edges and alignment
+
+    @Test func bottomSitsOnTheScreenEdge() {
+        #expect(origin(.bottom, .start) == CGPoint(x: 1000, y: -200))
+        #expect(origin(.bottom, .center) == CGPoint(x: 1600, y: -200))
+        #expect(origin(.bottom, .end) == CGPoint(x: 2200, y: -200))
+    }
+
+    @Test func topSitsUnderTheMenuBar() {
+        #expect(origin(.top, .start) == CGPoint(x: 1000, y: 596))
+        #expect(origin(.top, .center) == CGPoint(x: 1600, y: 596))
+        #expect(origin(.top, .end) == CGPoint(x: 2200, y: 596))
+        for alignment in DockAlignment.allCases {
+            #expect(origin(.top, alignment).y + 80 == Self.visible.maxY)
+        }
+    }
+
+    /// On a side dock "start" is the top.
+    @Test func sidesStayInsideTheVisibleFrame() {
+        #expect(origin(.left, .start) == CGPoint(x: 1010, y: 276))
+        #expect(origin(.left, .center) == CGPoint(x: 1010, y: 38))
+        #expect(origin(.left, .end) == CGPoint(x: 1010, y: -200))
+        #expect(origin(.right, .start) == CGPoint(x: 2520, y: 276))
+        #expect(origin(.right, .center) == CGPoint(x: 2520, y: 38))
+        #expect(origin(.right, .end) == CGPoint(x: 2520, y: -200))
+    }
+
+    /// The distance pushes the dock inward, and keeps a dock that is aligned
+    /// to a corner equally far from both edges.
+    @Test func distanceMovesTheDockInward() {
+        #expect(origin(.bottom, .center, distance: 20) == CGPoint(x: 1600, y: -180))
+        #expect(origin(.bottom, .start, distance: 20) == CGPoint(x: 1020, y: -180))
+        #expect(origin(.bottom, .end, distance: 20) == CGPoint(x: 2180, y: -180))
+        #expect(origin(.top, .center, distance: 20) == CGPoint(x: 1600, y: 576))
+        #expect(origin(.left, .start, distance: 20) == CGPoint(x: 1030, y: 256))
+        #expect(origin(.right, .end, distance: 20) == CGPoint(x: 2500, y: -180))
+    }
+
+    // MARK: Usable frame
+
+    @Test func usableFrameKeepsTheVisibleTop() {
+        let frame = DockPlacement.usableFrame(
+            screen: Self.screen, visible: Self.visible, safeAreaTop: 0, menuBarHeight: 24
+        )
+        #expect(frame == Self.visible)
+    }
+
+    /// An auto-hidden menu bar reserves nothing, yet it slides down over
+    /// whatever sits at the top.
+    @Test func usableFrameLeavesRoomForAHiddenMenuBar() {
+        let frame = DockPlacement.usableFrame(
+            screen: Self.screen, visible: Self.screen, safeAreaTop: 0, menuBarHeight: 24
+        )
+        #expect(frame.maxY == Self.screen.maxY - 24)
+        #expect(frame.minY == Self.screen.minY)
+    }
+
+    @Test func usableFrameStaysBelowTheNotch() {
+        let frame = DockPlacement.usableFrame(
+            screen: Self.screen, visible: Self.screen, safeAreaTop: 38, menuBarHeight: 24
+        )
+        #expect(frame.maxY == Self.screen.maxY - 38)
+    }
+
+    @Test func usableFrameUsesTheWholeDisplayWithoutAMenuBar() {
+        let frame = DockPlacement.usableFrame(
+            screen: Self.screen, visible: Self.screen, safeAreaTop: 0, menuBarHeight: 0
+        )
+        #expect(frame == Self.screen)
+    }
+
+    // MARK: Clamp
+
+    @Test(arguments: [
+        CGPoint(x: -5000, y: -5000), CGPoint(x: 9000, y: 9000),
+        CGPoint(x: 1300, y: 9000), CGPoint(x: 2500, y: 100),
+    ])
+    func clampReturnsAFullyVisibleOrigin(saved: CGPoint) {
+        let size = CGSize(width: 400, height: 80)
+        let origin = DockPlacement.clamp(saved, size: size, to: Self.visible)
+        #expect(Self.visible.contains(CGRect(origin: origin, size: size)))
+    }
+
+    @Test func clampLeavesAVisibleDockAlone() {
+        let saved = CGPoint(x: 1300, y: 100)
+        #expect(DockPlacement.clamp(saved, size: CGSize(width: 400, height: 80), to: Self.visible) == saved)
+    }
+
+    @Test func clampCentersADockThatDoesNotFit() {
+        let size = CGSize(width: 2000, height: 80)
+        let origin = DockPlacement.clamp(CGPoint(x: 1300, y: 100), size: size, to: Self.visible)
+        #expect(origin == CGPoint(x: Self.visible.midX - 1000, y: 100))
+    }
+
+    // MARK: Hidden dock
+
+    @Test func hiddenDockIsOffTheDisplay() {
+        for edge in DockEdge.allCases {
+            let size = edge.isVertical ? CGSize(width: 80, height: 400) : CGSize(width: 400, height: 80)
+            let shown = origin(edge, .center, distance: 12, size: size)
+            let hidden = DockPlacement.hiddenOrigin(shown: shown, size: size, screen: Self.screen, edge: edge)
+            let overlap = CGRect(origin: hidden, size: size).intersection(Self.screen)
+            #expect(overlap.isNull || overlap.width == 0 || overlap.height == 0)
+            #expect(edge.isVertical ? hidden.y == shown.y : hidden.x == shown.x)
+        }
+    }
+
+    @Test func revealZoneHugsTheDisplayEdge() {
+        let dock = CGRect(x: 1600, y: -180, width: 400, height: 80)
+        let bottom = DockPlacement.revealZone(edge: .bottom, screen: Self.screen, dock: dock, thickness: 2)
+        #expect(bottom == CGRect(x: 1600, y: -200, width: 400, height: 2))
+
+        // The pointer reports the display's top edge as `maxY`, which a
+        // plain rect would leave out.
+        let top = DockPlacement.revealZone(edge: .top, screen: Self.screen, dock: dock, thickness: 2)
+        #expect(top.contains(CGPoint(x: 1700, y: Self.screen.maxY)))
+        #expect(!top.contains(CGPoint(x: 1700, y: Self.screen.maxY - 3)))
+    }
+
+    // MARK: Floating
+
+    @Test func floatingDockGrowsTowardTheRoomierSide() {
+        #expect(DockPlacement.growthEdge(center: CGPoint(x: 1800, y: -100), isVertical: false, in: Self.visible) == .bottom)
+        #expect(DockPlacement.growthEdge(center: CGPoint(x: 1800, y: 600), isVertical: false, in: Self.visible) == .top)
+        #expect(DockPlacement.growthEdge(center: CGPoint(x: 1100, y: 200), isVertical: true, in: Self.visible) == .left)
+        #expect(DockPlacement.growthEdge(center: CGPoint(x: 2500, y: 200), isVertical: true, in: Self.visible) == .right)
+    }
+
+    @Test func floatingPositionSurvivesItsDisplayMoving() {
+        let center = CGPoint(x: 1800, y: 300)
+        let saved = DockPlacement.relative(center, to: Self.screen)
+        let moved = Self.screen.offsetBy(dx: -3000, dy: 500)
+        #expect(DockPlacement.absolute(saved, in: moved) == CGPoint(x: -1200, y: 800))
+    }
+}
