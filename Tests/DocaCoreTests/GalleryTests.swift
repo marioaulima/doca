@@ -97,6 +97,27 @@ import Testing
         #expect(GalleryPanelPlacement.frame(dock: right, visible: visible).maxX == right.minX - gap)
     }
 
+    @Test func staysPutWhenTheDockGrowsToOneSide() {
+        let before = CGRect(x: 300, y: 0, width: 700, height: 90)
+        let open = GalleryPanelPlacement.frame(dock: before, visible: visible)
+        let wider = CGRect(x: 300, y: 0, width: 760, height: 90)
+        #expect(GalleryPanelPlacement.frame(dock: wider, visible: visible) != open)
+        #expect(GalleryPanelPlacement.frame(dock: wider, visible: visible, current: open) == open)
+    }
+
+    @Test func followsADockThatMovesCloserOrToAnotherEdge() {
+        let bottom = CGRect(x: 240, y: 0, width: 800, height: 90)
+        let open = GalleryPanelPlacement.frame(dock: bottom, visible: visible)
+        for dock in [
+            CGRect(x: 240, y: 0, width: 800, height: 110),
+            CGRect(x: 240, y: 678, width: 800, height: 90),
+            CGRect(x: 0, y: 100, width: 90, height: 560),
+        ] {
+            let frame = GalleryPanelPlacement.frame(dock: dock, visible: visible, current: open)
+            #expect(frame == GalleryPanelPlacement.frame(dock: dock, visible: visible))
+        }
+    }
+
     @Test func worksOnADisplayWithNegativeCoordinates() {
         let second = CGRect(x: -1920, y: -200, width: 1920, height: 1055)
         let dock = CGRect(x: -1400, y: -200, width: 900, height: 90)

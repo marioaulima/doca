@@ -18,7 +18,20 @@ nonisolated enum GalleryPanelPlacement {
     /// All rects use AppKit screen coordinates, with the origin at the bottom
     /// left. The result is always inside `visible`. It covers the dock only
     /// when no side has room for a usable panel.
-    static func frame(dock: CGRect, visible: CGRect) -> CGRect {
+    ///
+    /// `current` is where the panel is now, if it is open. A dock that grows
+    /// to one side moves its center, and the panel must not slide away from
+    /// the pointer each time something is added.
+    static func frame(dock: CGRect, visible: CGRect, current: CGRect? = nil) -> CGRect {
+        let best = bestFrame(dock: dock, visible: visible)
+        guard let current, current.size == best.size, visible.contains(current), !current.intersects(dock) else {
+            return best
+        }
+        let isAtSameDistance = dock.width >= dock.height ? current.minY == best.minY : current.minX == best.minX
+        return isAtSameDistance ? current : best
+    }
+
+    private static func bestFrame(dock: CGRect, visible: CGRect) -> CGRect {
         let area = visible.insetBy(dx: gap, dy: gap)
         let dock = dock.intersection(visible)
         guard !dock.isNull, !dock.isEmpty else {
