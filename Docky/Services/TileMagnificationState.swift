@@ -32,10 +32,10 @@ final class TileMagnificationState {
         var canvasOrigin: CGPoint
         var canvasAxisLength: CGFloat
         /// How the stack grows, which also says where the canvas aligns it.
-        /// Nil when the stack is pinned to the leading edge because it fills
-        /// the canvas (a shrunk or compacted dock). Must match the alignment
-        /// the canvas actually renders with, or the cursor maps onto the
-        /// wrong tiles.
+        /// Nil for a dock that is shrunk to fit and has no room to grow. The
+        /// canvas centers that one: it is shorter while a tile is dragged out.
+        /// Must match the alignment the canvas actually renders with, or the
+        /// cursor maps onto the wrong tiles.
         var growth: MagnificationGrowth?
         var isVertical: Bool
         var items: [DockMagnificationLayout.Item]
@@ -120,9 +120,9 @@ final class TileMagnificationState {
         // long as the dock. The stack then sticks out evenly.
         let freeSpace = context.canvasAxisLength - context.contentAxisLength
         let leadingGap: CGFloat = switch context.growth {
-        case .centered, .bounded: freeSpace / 2
+        case .centered, .bounded, nil: freeSpace / 2
         case .fromTrailing: freeSpace
-        case .fromLeading, nil: 0
+        case .fromLeading: 0
         }
         let cursor = cursorInCanvas - leadingGap
 
@@ -134,11 +134,13 @@ final class TileMagnificationState {
         let resolved = magnifiedLayout(context, around: cursor)
 
         // Centered mode skips the anchor shift: the stack's own centering
-        // already splits growth across both sides. A leading-pinned stack
-        // is shifted so the icon under the cursor stays put.
+        // already splits growth across both sides. A stack that fills the
+        // canvas is shifted so the icon under the cursor stays put.
         apply(
             iconSizes: resolved.iconSizes.filter { $0.value > context.restIconSize },
-            anchorOffset: context.growth == .centered ? 0 : cursor - resolved.anchoredMag
+            anchorOffset: context.growth == .centered
+                ? 0
+                : cursor - resolved.anchoredMag + resolved.totalGrowth / 2
         )
     }
 

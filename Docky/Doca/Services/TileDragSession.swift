@@ -42,8 +42,13 @@ final class TileDragSession {
         releaseCheck?.invalidate()
         releaseCheck = nil
         escapeKey.unregister()
-        heldWindow?.endInteraction()
+        // A dock that hides would leave while the icon is still on its way to
+        // it and the tiles are closing up.
+        let window = heldWindow
         heldWindow = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + TileListMotion.duration + 0.05) {
+            window?.endInteraction()
+        }
     }
 
     func cancel() {

@@ -40,7 +40,8 @@ struct TileDragOutTests {
         wasOut: Bool = false
     ) -> Bool {
         TileDragOut.isOut(
-            pointer: pointer, dock: dock(edge), edge: edge, screen: screen, tileSize: tileSize, wasOut: wasOut
+            pointer: pointer, dock: dock(edge), lifted: .null, edge: edge, screen: screen,
+            tileSize: tileSize, wasOut: wasOut
         )
     }
 
@@ -69,12 +70,34 @@ struct TileDragOutTests {
         let raised = CGRect(x: 1500, y: 0, width: 600, height: 60)
         let atTheEdge = CGPoint(x: 1800, y: -200)
         #expect(!TileDragOut.isOut(
-            pointer: atTheEdge, dock: raised, edge: .bottom, screen: Self.screen, tileSize: 50, wasOut: false
+            pointer: atTheEdge, dock: raised, lifted: .null, edge: .bottom, screen: Self.screen,
+            tileSize: 50, wasOut: false
         ))
         // A floating dock has no side of its own.
         #expect(TileDragOut.isOut(
-            pointer: atTheEdge, dock: raised, edge: .bottom, screen: nil, tileSize: 50, wasOut: false
+            pointer: atTheEdge, dock: raised, lifted: .null, edge: .bottom, screen: nil,
+            tileSize: 50, wasOut: false
         ))
+    }
+
+    /// Tile size 36 and magnified size 128: the top of the icon is 92 points
+    /// above the dock, which is more than one and a half tiles.
+    @Test func holdingAMagnifiedIconByItsTopIsNotOutside() {
+        let dock = CGRect(x: 1500, y: -200, width: 600, height: 36)
+        let icon = CGRect(x: 1700, y: -200, width: 128, height: 128)
+        func isOut(_ pointer: CGPoint, lifted: CGRect = icon) -> Bool {
+            TileDragOut.isOut(
+                pointer: pointer, dock: dock, lifted: lifted, edge: .bottom, screen: Self.screen,
+                tileSize: 36, wasOut: false
+            )
+        }
+        let top = CGPoint(x: icon.midX, y: dock.maxY + 92)
+        #expect(isOut(top, lifted: .null))
+        #expect(!isOut(top))
+        // Sliding it along the dock at that height reorders it.
+        #expect(!isOut(CGPoint(x: dock.maxX, y: top.y)))
+        #expect(!isOut(CGPoint(x: top.x, y: top.y + 50)))
+        #expect(isOut(CGPoint(x: top.x, y: top.y + 60)))
     }
 
     @Test func aDisplayBeyondTheEdgeIsOutside() {

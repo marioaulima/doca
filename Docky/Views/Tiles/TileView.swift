@@ -1848,7 +1848,10 @@ struct TileView: View {
         actions.append(.divider)
         actions.append(.submenu(String(localized: "Options"), children: appOptionsActions(for: app, isPinned: isPinned, canTogglePinned: canTogglePinned)))
 
-        if isDockyPinnedTile || isDockyTrailingTile {
+        if TileStore.shared.isAppFolder(tileID: tile.id) {
+            // A folder drawn as the one app it has left to show. Removing it
+            // would take the others along.
+        } else if isDockyPinnedTile || isDockyTrailingTile {
             actions.append(.divider)
             actions.append(.action(String(localized: "Remove from Dock")) {
                 removeDockyTile()

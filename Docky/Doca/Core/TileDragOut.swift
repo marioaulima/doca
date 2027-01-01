@@ -13,17 +13,21 @@ nonisolated enum TileDragOut {
     static let leaveDistance: CGFloat = 1.5
     static let returnDistance: CGFloat = 1.2
 
-    /// - Parameter screen: The dock's display. Nil for a floating dock.
+    /// - Parameters:
+    ///   - lifted: Where the icon was when it was picked up. A magnified one
+    ///     reaches far past the dock, and holding it by its top is not out.
+    ///   - screen: The dock's display. Nil for a floating dock.
     static func isOut(
         pointer: CGPoint,
         dock: CGRect,
+        lifted: CGRect,
         edge: DockEdge,
         screen: CGRect?,
         tileSize: CGFloat,
         wasOut: Bool
     ) -> Bool {
         let limit = (wasOut ? returnDistance : leaveDistance) * tileSize
-        return distance(from: pointer, to: reach(of: dock, edge: edge, screen: screen)) > limit
+        return distance(from: pointer, to: reach(of: dock.union(lifted), edge: edge, screen: screen)) > limit
     }
 
     /// The dock plus the gap to its display edge: a pointer pushed against the

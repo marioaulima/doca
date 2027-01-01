@@ -26,12 +26,15 @@ struct TileContainerView: View {
     @State private var draggedTileID: String?
     /// From the pointer to the middle of the dragged icon, on screen.
     @State private var draggedTileGrabOffset: CGVector = .zero
+    /// Where the dragged icon was picked up, on screen.
+    @State private var liftedTileFrame = CGRect.null
     @State private var isDraggedTileOut = false
     /// Set while the dragged tile is out of the dock and a drop would remove it.
     @State private var draggedTileRemoval: TileDragRemoval?
     /// The tile whose icon is flying to its place, faint until it lands.
     @State private var landingTileID: String?
     @State private var canvasAnchor = TileCanvasAnchor()
+    @State private var scrollDecision = ScrollDecision()
     /// Where the dock holds a place open for the dragged tile. Nil while a drop
     /// would remove it.
     @State private var draggedTileGap: DragGap?
@@ -122,18 +125,20 @@ struct TileContainerView: View {
         let collapsed = collapsedTileIDs
         let tiles = layout.tileMotion.tiles(for: target, collapsed: collapsed)
         let components = Self.layoutComponents(for: tiles)
-        let scrollableSectionLayout = scrollableSectionLayout(
-            in: proxy,
-            components: Self.layoutComponents(for: target.filter { !collapsed.contains($0.id) })
-        )
+        if draggedTileID == nil {
+            scrollDecision.layout = scrollableSectionLayout(
+                in: proxy,
+                components: Self.layoutComponents(for: target.filter { !collapsed.contains($0.id) })
+            )
+        }
+        let scrollableSectionLayout = scrollDecision.layout
 
         // Hand the pointer-independent layout inputs to the resolver. This
         // closure must not read the pointer: if it did, every pointer move
         // would rebuild every tile below.
-        let fillsCanvas = scrollableSectionLayout != nil || layout.isShrunkToFit
         magnificationState.setContext(scrollableSectionLayout != nil ? nil : magnificationContext(
             for: tiles,
-            growth: fillsCanvas ? nil : layout.magnificationGrowth
+            growth: layout.isShrunkToFit ? nil : layout.magnificationGrowth
         ))
         return contentStack(components, scrollableSectionLayout: scrollableSectionLayout)
             .background(alignment: position.contentAlignment(.center)) {
@@ -149,7 +154,7 @@ struct TileContainerView: View {
             .frame(
                 width: proxy.size.width,
                 height: proxy.size.height,
-                alignment: position.contentAlignment(fillsCanvas ? .start : layout.alignment)
+                alignment: position.contentAlignment(layout.alignment)
             )
             .background(alignment: position.contentAlignment(layout.alignment)) {
                 if fillsAxis { chrome(along: projected(size: layout.chromeSize)) }
@@ -533,8 +538,12 @@ struct TileContainerView: View {
     /// them. A dragged one has to stay: its gesture would end with its view.
     private var collapsedTileIDs: Set<String> {
         if draggedTileID != nil { return draggedSelectionTileIDs }
-        guard case .app(_, let app) = dockDrag.kind, dockDrag.destinationIndex != nil else { return [] }
-        return tileIDs(ofApp: app.bundleIdentifier)
+        guard dockDrag.destinationIndex != nil else { return [] }
+        return switch dockDrag.kind {
+        case .app(_, let app): tileIDs(ofApp: app.bundleIdentifier)
+        case .folder(let url, _): tileIDs(ofFolder: url)
+        case .document, nil: []
+        }
     }
 
     /// The tiles that go away or move when this app is pinned.
@@ -542,6 +551,11 @@ struct TileContainerView: View {
         Set(store.tiles.filter {
             self.bundleIdentifier(for: $0) == bundleIdentifier && groupedOpenedAppFolderID(for: $0.id) == nil
         }.map(\.id))
+    }
+
+    /// The tile that moves when this folder is dropped in the dock again.
+    private func tileIDs(ofFolder url: URL) -> Set<String> {
+        Set([store.trailingFolderTileID(for: url)].compactMap { $0 })
     }
 
     private var draggedAppFolderIdentifier: String? {
@@ -1222,15 +1236,20 @@ struct TileContainerView: View {
             x: pointer.x + draggedTileGrabOffset.dx,
             y: pointer.y + draggedTileGrabOffset.dy
         ))
-        updateDraggedOut(tile, pointer: pointer)
+        updateDropTarget(for: tile, at: value.location, pointer: pointer)
         DraggedTilePanel.shared.setLabel(draggedTileLabel(for: tile), edge: position)
+    }
+
+    /// Finds out what letting go here would do.
+    private func updateDropTarget(for tile: Tile, at location: CGPoint, pointer: CGPoint) {
+        updateDraggedOut(tile, pointer: pointer)
         guard !isDraggedTileOut else { return }
 
-        draggedPickupCandidateTileID = dragPickupCandidateTileID(at: value.location)
+        draggedPickupCandidateTileID = dragPickupCandidateTileID(at: location)
 
         if draggedBundleIdentifier != nil,
            let groupTargetTileID = appFolderDropTargetTileID(
-                at: value.location,
+                at: location,
                 selectedTileIDs: draggedSelectionTileIDs,
                 selectedBundleIdentifiers: draggedSelectionBundleIdentifiers
              ) {
@@ -1241,7 +1260,8 @@ struct TileContainerView: View {
             return
         }
 
-        if let trashTargetTileID = trashDropTargetTileID(at: value.location, sourceTileID: tile.id) {
+        if let trashTargetTileID = trashDropTargetTileID(at: location, sourceTileID: tile.id),
+           removal(of: tile) != nil {
             draggedTrashTargetTileID = trashTargetTileID
             draggedAppFolderTargetTileID = nil
             return
@@ -1250,7 +1270,7 @@ struct TileContainerView: View {
         draggedAppFolderTargetTileID = nil
         draggedTrashTargetTileID = nil
         guard !hasCollectedAdditionalAppsDuringDrag else { return }
-        updateGap(for: tile, at: projected(point: value.location))
+        updateGap(for: tile, at: projected(point: location))
     }
 
     private func updateGap(for tile: Tile, at positionValue: CGFloat) {
@@ -1280,7 +1300,15 @@ struct TileContainerView: View {
             TileDragSession.shared.clearSpentPress()
             return
         }
-        updateDrag(for: tile, value: value)
+        // The drop does what the dock showed last. A removal also has to be
+        // true of where the button went up: the pointer may have moved on.
+        if pendingRemoval(of: tile) != nil {
+            let releasePoint = canvasAnchor.screenPoint(
+                value.location,
+                canvasOrigin: layout.tileCanvasFrame.origin
+            )
+            updateDropTarget(for: tile, at: value.location, pointer: releasePoint ?? NSEvent.mouseLocation)
+        }
 
         Self.logger.info(
             "Drag dropping tile=\(tileLogDescription(tile), privacy: .public) isOut=\(self.isDraggedTileOut, privacy: .public) gap=\(gapDescription, privacy: .public) folderTarget=\(draggedAppFolderTargetTileID ?? "nil", privacy: .public) trashTarget=\(draggedTrashTargetTileID ?? "nil", privacy: .public) selectionCount=\(draggedSelectionBundleIdentifiers.count, privacy: .public)"
@@ -1289,16 +1317,9 @@ struct TileContainerView: View {
         // The tile the icon flies to. It fades where it was let go when the
         // tile left the dock.
         var landingTileID: String? = tile.id
-        if isDraggedTileOut {
-            if let draggedTileRemoval {
-                landingTileID = nil
-                remove(tile, by: draggedTileRemoval)
-            }
-        } else if draggedTrashTargetTileID != nil {
-            if isPinnedReorderable(tileID: tile.id) || isTrailingReorderable(tileID: tile.id) {
-                landingTileID = nil
-                remove(tile, by: .unpin)
-            }
+        if let removal = pendingRemoval(of: tile) {
+            landingTileID = nil
+            remove(tile, by: removal)
         } else if let groupTargetTileID = draggedAppFolderTargetTileID,
                   draggedBundleIdentifier != nil {
             if store.groupApps(bundleIdentifiers: draggedSelectionBundleIdentifiers, intoTileID: groupTargetTileID) {
@@ -1355,8 +1376,6 @@ struct TileContainerView: View {
 
     /// Every drag ends here, with or without a drop.
     private func finishDrag(landingOn tileID: String?) {
-        // A tile that is new has no frame until the next layout.
-        let gapCenter = displayTiles.first(where: \.isDropGap).flatMap { iconCenter(ofTileID: $0.id) }
         clearDragState()
         TileDragSession.shared.end()
 
@@ -1365,7 +1384,7 @@ struct TileContainerView: View {
             return
         }
         landingTileID = tileID
-        DraggedTilePanel.shared.land(at: { iconCenter(ofTileID: tileID) ?? gapCenter }) {
+        DraggedTilePanel.shared.land(at: { iconCenter(ofTileID: tileID) }) {
             if landingTileID == tileID { landingTileID = nil }
         }
     }
@@ -1379,15 +1398,9 @@ struct TileContainerView: View {
 
     /// Moves the icon from the row to the panel that follows the pointer.
     private func liftIcon(of tile: Tile, from start: CGPoint) {
-        let size = Self.size(
-            for: tile,
-            tileSize: effectiveTileSize,
-            tileHeight: tileHeight,
-            tileSpacing: effectiveTileSpacing,
-            position: position,
-            compactWidgets: layout.compactsWidgetsForOverflow
-        )
+        let size = draggedIconSize(of: tile)
         let frame = tileFrames[tile.id] ?? CGRect(origin: start, size: .zero)
+        liftedTileFrame = screenFrame(of: frame) ?? .null
         // A magnified tile is larger than the icon that leaves it, and the
         // pointer has to stay on the icon.
         draggedTileGrabOffset = CGVector(
@@ -1403,13 +1416,26 @@ struct TileContainerView: View {
         )
     }
 
+    private func draggedIconSize(of tile: Tile) -> CGSize {
+        Self.size(
+            for: tile,
+            tileSize: effectiveTileSize,
+            tileHeight: tileHeight,
+            tileSpacing: effectiveTileSpacing,
+            position: position,
+            compactWidgets: layout.compactsWidgetsForOverflow
+        )
+    }
+
+    private func screenFrame(of frame: CGRect) -> CGRect? {
+        canvasAnchor.screenPoint(
+            CGPoint(x: frame.minX, y: frame.maxY),
+            canvasOrigin: layout.tileCanvasFrame.origin
+        ).map { CGRect(origin: $0, size: frame.size) }
+    }
+
     private func iconCenter(ofTileID tileID: String) -> CGPoint? {
-        layout.tileFrames[tileID].flatMap { frame in
-            canvasAnchor.screenPoint(
-                CGPoint(x: frame.midX, y: frame.midY),
-                canvasOrigin: layout.tileCanvasFrame.origin
-            )
-        }
+        layout.tileFrames[tileID].flatMap(screenFrame(of:)).map { CGPoint(x: $0.midX, y: $0.midY) }
     }
 
     private func updateDraggedOut(_ tile: Tile, pointer: CGPoint) {
@@ -1417,6 +1443,7 @@ struct TileContainerView: View {
         let isOut = TileDragOut.isOut(
             pointer: pointer,
             dock: dock,
+            lifted: liftedTileFrame,
             edge: position,
             screen: DocaPreferences.shared.isFloating ? nil : window.screen?.frame,
             tileSize: effectiveTileSize,
@@ -1433,12 +1460,19 @@ struct TileContainerView: View {
         draggedTileGap = removal == nil ? .home : nil
     }
 
+    /// What letting go now would do to the tile, if that takes it out.
+    private func pendingRemoval(of tile: Tile) -> TileDragRemoval? {
+        draggedTrashTargetTileID == nil ? draggedTileRemoval : removal(of: tile)
+    }
+
     private func removal(of tile: Tile) -> TileDragRemoval? {
         // Apps picked up along the way are only for making a folder.
         guard !hasCollectedAdditionalAppsDuringDrag else { return nil }
         var isRunning = false
         let item: TileDragRemoval.Item
         switch tile.content {
+        case .app where store.isAppFolder(tileID: tile.id):
+            item = .appFolder
         case .app(let app):
             item = app.bundleIdentifier == "com.apple.finder" ? .finder : .app
             isRunning = WorkspaceService.shared.isRunning(bundleIdentifier: app.bundleIdentifier)
@@ -1474,7 +1508,7 @@ struct TileContainerView: View {
     }
 
     private func draggedTileLabel(for tile: Tile) -> String? {
-        if draggedTileRemoval != nil { return String(localized: "Remove") }
+        if pendingRemoval(of: tile) != nil { return String(localized: "Remove") }
         switch tile.content {
         case .spacer, .flexibleSpacer, .divider:
             return nil
@@ -1483,8 +1517,11 @@ struct TileContainerView: View {
         }
     }
 
+    /// Nil for a folder that is drawn as the one app it has left to show.
+    /// Taking that app out would break up a folder the person does not see.
     private var draggedBundleIdentifier: String? {
-        guard let draggedTile, case .app(let app) = draggedTile.content else {
+        guard let draggedTile, case .app(let app) = draggedTile.content,
+              !store.isAppFolder(tileID: draggedTile.id) else {
             return nil
         }
         return app.bundleIdentifier
@@ -1521,6 +1558,9 @@ struct TileContainerView: View {
         draggedAppFolderTargetTileID = nil
         draggedTrashTargetTileID = nil
         draggedTileGap = .home
+        if let draggedTile {
+            DraggedTilePanel.shared.setIcon(draggedIcon(for: draggedTile, size: draggedIconSize(of: draggedTile)))
+        }
         return true
     }
 
@@ -1609,7 +1649,7 @@ struct TileContainerView: View {
                 acceptsTrailing: false,
                 hidden: tileIDs(ofApp: app.bundleIdentifier)
             ))
-        case .folder:
+        case .folder(let folderURL, _):
             // Hovering over an app tile → open-with target (any app, like document drops).
             if let targetID = documentDropTargetTileID(at: location) {
                 if dockDrag.documentTargetTileID != targetID { dockDrag.documentTargetTileID = targetID }
@@ -1620,12 +1660,14 @@ struct TileContainerView: View {
             }
             if dockDrag.documentTargetTileID != nil { dockDrag.documentTargetTileID = nil }
             dockDrag.updateSpringLoadCandidate(springLoadCandidateTileID(at: location))
-            let trashIndex = trailingTiles.firstIndex { $0.content == .trash } ?? trailingTiles.count
+            let moved = tileIDs(ofFolder: folderURL)
+            let others = trailingTiles.filter { !moved.contains($0.id) }
+            let trashIndex = others.firstIndex { $0.content == .trash } ?? others.count
             setExternalDestination(landingSlot(
                 at: positionValue,
                 acceptsPinned: false,
                 acceptsTrailing: true,
-                hidden: []
+                hidden: moved
             ).map { TileDropSlot(section: $0.section, index: min($0.index, trashIndex)) })
         }
     }
@@ -1694,6 +1736,7 @@ struct TileContainerView: View {
         }
         draggedTileID = nil
         draggedTileGrabOffset = .zero
+        liftedTileFrame = .null
         isDraggedTileOut = false
         draggedTileRemoval = nil
         draggedTileGap = nil
@@ -1816,6 +1859,7 @@ struct TileContainerView: View {
 
         for tile in displayTiles.reversed() {
             guard !draggedSelectionTileIDs.contains(tile.id),
+                  !store.isAppFolder(tileID: tile.id),
                   let bundleIdentifier = bundleIdentifier(for: tile),
                   !selectedBundleIdentifiers.contains(bundleIdentifier),
                   let frame = tileFrames[tile.id] else {
@@ -1957,7 +2001,9 @@ struct TileContainerView: View {
             )
         }
 
-        if let externalFolderDropPreview {
+        // A folder that is already in the dock moves, and needs no more room.
+        if let externalFolderDropPreview,
+           TileStore.shared.trailingFolderTileID(for: externalFolderDropPreview.url) == nil {
             let dividerIndex = previewTiles.firstIndex(where: { $0.id == "divider:trailing" }) ?? previewTiles.count
             previewTiles.insert(
                 Tile(id: "drop-preview", content: .folder(externalFolderDropPreview)),
@@ -2090,6 +2136,13 @@ private struct ScrollableSectionLayout {
     let index: Int
     let id: String
     let axisLength: CGFloat
+}
+
+/// Held for the length of a drag. A section that starts or stops scrolling
+/// builds its tiles again, and the gesture of the dragged one would end with
+/// its view.
+private final class ScrollDecision {
+    var layout: ScrollableSectionLayout?
 }
 
 private struct TileFramePreferenceKey: PreferenceKey {

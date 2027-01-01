@@ -58,12 +58,17 @@ final class DraggedTilePanel {
         panel.setContentSize(panelSize)
         host.frame = CGRect(origin: .zero, size: panelSize)
         iconArea.frame = CGRect(x: margin, y: margin, width: size.width, height: size.height)
-        host.rootView = AnyView(icon.frame(width: panelSize.width, height: panelSize.height))
+        setIcon(icon)
         panel.alphaValue = 1
         panel.level = NSWindow.Level((window?.level ?? .mainMenu).rawValue + 1)
         move(to: center)
         host.layoutSubtreeIfNeeded()
         panel.orderFrontRegardless()
+    }
+
+    /// Changes what the panel carries, without moving it.
+    func setIcon(_ icon: some View) {
+        host.rootView = AnyView(icon.frame(width: host.frame.width, height: host.frame.height))
     }
 
     func move(to center: CGPoint) {
@@ -85,13 +90,9 @@ final class DraggedTilePanel {
     }
 
     /// Flies the icon to its place in the dock. `target` is read on every step
-    /// because the place is still moving while the other tiles make room.
+    /// because the place is still moving while the other tiles make room. A
+    /// tile that is new to the dock has none until the next layout.
     func land(at target: @escaping () -> CGPoint?, completion: @escaping () -> Void) {
-        guard target() != nil else {
-            dismiss()
-            completion()
-            return
-        }
         let start = center
         animate(completion: completion) { [weak self] progress in
             guard let self, let end = target() else { return }
