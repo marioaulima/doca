@@ -166,9 +166,13 @@ final class PermissionsService: ObservableObject {
     private let initialOnboardingCompletedKey = "docky.initialOnboardingCompleted"
     private let skippedPermissionsKey = "docky.skippedPermissions"
 
+    private var accessCheck: Task<Void, Never>?
+    private var cancellables: Set<AnyCancellable> = []
+
     private init() {
         clearLegacyBookmarks()
         refresh()
+        checkAccessAfterSystemSettings()
     }
 
     // MARK: - Status
@@ -261,6 +265,37 @@ final class PermissionsService: ObservableObject {
     func openSystemSettings(for permission: Permission) {
         guard let url = permission.systemSettingsURL else { return }
         NSWorkspace.shared.open(url)
+        if permission == .accessibility || permission == .screenCapture {
+            waitForAccess(to: permission)
+        }
+    }
+
+    /// macOS doesn't tell an app that its access changed. While the user is
+    /// likely to be changing it, look once a second, for two minutes at most.
+    private func waitForAccess(to permission: Permission) {
+        accessCheck?.cancel()
+        accessCheck = Task { [weak self] in
+            for _ in 0..<120 {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled else { return }
+                self.refreshWindowAccess()
+                if self.status(for: permission) == .granted { return }
+            }
+        }
+    }
+
+    /// Access may also have been given or taken away without Doca asking.
+    private func checkAccessAfterSystemSettings() {
+        let center = NSWorkspace.shared.notificationCenter
+        center.publisher(for: NSWorkspace.didDeactivateApplicationNotification)
+            .merge(with: center.publisher(for: NSWorkspace.didTerminateApplicationNotification))
+            .filter {
+                let app = $0.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                return app?.bundleIdentifier == "com.apple.systempreferences"
+            }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshWindowAccess() }
+            .store(in: &cancellables)
     }
 
     func requestPermission(for permission: Permission) async -> Bool {
@@ -401,14 +436,23 @@ final class PermissionsService: ObservableObject {
         }
     }
 
+    /// What Doca needs to follow and show windows.
+    private func refreshWindowAccess() {
+        refreshAccessibility()
+        refreshScreenCapture()
+    }
+
     private func refreshAccessibility() {
         let granted = AXIsProcessTrusted()
+        // Publishing the same status again would redraw whoever shows it.
+        guard accessibility != (granted ? .granted : .denied) else { return }
         accessibility = granted ? .granted : .denied
         accessibilityGrantMethod = granted ? .accessibility : nil
     }
 
     private func refreshScreenCapture() {
         let granted = CGPreflightScreenCaptureAccess()
+        guard screenCapture != (granted ? .granted : .denied) else { return }
         screenCapture = granted ? .granted : .denied
         screenCaptureGrantMethod = granted ? .screenCapture : nil
     }

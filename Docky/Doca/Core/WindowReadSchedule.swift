@@ -50,6 +50,9 @@ nonisolated struct WindowReadSchedule: Sendable {
     /// Most urgent request received during the current read.
     private var queued: Urgency?
     private var isOutdated = false
+    /// The app let a call time out and hasn't answered a read since. Nothing
+    /// may wait for it on the main thread.
+    private(set) var isStuck = false
 
     mutating func request(_ urgency: Urgency) -> Step {
         switch phase {
@@ -74,6 +77,13 @@ nonisolated struct WindowReadSchedule: Sendable {
         if case .reading = phase { isOutdated = true }
     }
 
+    /// A call outside of a read timed out. The app may have answered the read
+    /// already on its way before it got stuck, so only a new one clears this.
+    mutating func callTimedOut() {
+        isStuck = true
+        listChanged()
+    }
+
     mutating func finish(ticket: Int, failed: Bool) -> Outcome {
         guard case .reading(ticket) = phase else { return .ignore }
         let wasOutdated = isOutdated
@@ -83,6 +93,7 @@ nonisolated struct WindowReadSchedule: Sendable {
         isOutdated = false
 
         if failed {
+            isStuck = true
             failures += 1
             if failures <= Self.retryDelays.count {
                 return .discard(next: wait(Self.retryDelays[failures - 1], isRetry: true))
@@ -93,6 +104,7 @@ nonisolated struct WindowReadSchedule: Sendable {
 
         failures = 0
         if wasOutdated { return .discard(next: step(for: .now)) }
+        isStuck = false
         return .apply(next: request.map { step(for: $0) } ?? .none)
     }
 

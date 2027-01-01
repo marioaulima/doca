@@ -9,6 +9,8 @@ import SwiftUI
 
 final class WindowSwitcherOverlayWindowController: NSWindowController {
     private weak var mainWindow: MainWindow?
+    /// The app that had the keyboard before the switcher took it.
+    private var previousApp: NSRunningApplication?
     private var cancellables: Set<AnyCancellable> = []
     private let animationDuration: TimeInterval = 0.18
     private let preferences = DockyPreferences.shared
@@ -93,6 +95,9 @@ final class WindowSwitcherOverlayWindowController: NSWindowController {
         updateFrame()
         window.alphaValue = 1
         window.ignoresMouseEvents = false
+        if let app = NSWorkspace.shared.frontmostApplication, app != .current {
+            previousApp = app
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -103,12 +108,25 @@ final class WindowSwitcherOverlayWindowController: NSWindowController {
             return
         }
 
+        if !WindowSwitcherService.shared.closedForAction { returnToPreviousApp() }
+
         animateWindowAlpha(to: 0) { [weak self] in
-            guard let self, let window = self.window else { return }
+            // The switcher may have been opened again during the fade.
+            guard let self, let window = self.window, !WindowSwitcherService.shared.isPresented else { return }
 
             window.ignoresMouseEvents = true
             window.orderOut(nil)
+            // Not every action brings a window forward.
+            if NSApp.isActive { self.returnToPreviousApp() }
+            self.previousApp = nil
         }
+    }
+
+    /// Doca stays the active app after its overlay is gone, and typing would go
+    /// nowhere.
+    private func returnToPreviousApp() {
+        guard let previousApp, !previousApp.isTerminated, !previousApp.isHidden else { return }
+        previousApp.activateTransferringFrontmost()
     }
 
     private func prepareOverlayWindow() {
@@ -499,7 +517,7 @@ private struct WindowSwitcherListRow: View {
     }
 
     private func contextActions(modifierFlags: NSEvent.ModifierFlags) -> [ContextAction] {
-        let dismiss = { switcher.dismiss() }
+        let dismiss = { switcher.dismiss(forAction: true) }
         var actions: [ContextAction] = [
             .action(String(localized: "Focus Window")) {
                 dismiss()
@@ -694,7 +712,7 @@ private struct WindowSwitcherCard: View {
     }
 
     private func contextActions(modifierFlags: NSEvent.ModifierFlags) -> [ContextAction] {
-        let dismiss = { switcher.dismiss() }
+        let dismiss = { switcher.dismiss(forAction: true) }
         var actions: [ContextAction] = [
             .action(String(localized: "Focus Window")) {
                 dismiss()

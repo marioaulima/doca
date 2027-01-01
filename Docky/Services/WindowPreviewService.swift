@@ -54,11 +54,10 @@ final class WindowPreviewService: ObservableObject {
             return true
         }
 
+        // Another tile's preview may still be on screen, so it isn't cleared
+        // when there is nothing to replace it with.
         let current = currentWindows(ofBundleIdentifiers: bundleIDs)
-        guard !current.isEmpty else {
-            dismiss()
-            return false
-        }
+        guard !current.isEmpty else { return false }
 
         windows = current
         windowPreviews = [:]

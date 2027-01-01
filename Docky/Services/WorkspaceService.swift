@@ -52,6 +52,7 @@ final class WorkspaceService: ObservableObject {
     var runningBundleIdentifiers: Set<String> { Set(runningByBundleID.keys) }
 
     private var observers: [NSObjectProtocol] = []
+    private var dockPresence: DockPresenceObserver?
     private var cancellables: Set<AnyCancellable> = []
     private var attemptedMinimizedWindowPreviewIDs: Set<String> = []
     private var liveFocusPreviewSession: LiveWindowPreviewSession?
@@ -115,47 +116,44 @@ final class WorkspaceService: ObservableObject {
         }
 
         let accessibilityGranted = PermissionsService.shared.accessibility == .granted
-        let allWindows = accessibilityGranted ? appWindows(bundleIdentifier: bundleIdentifier) : []
-        let visibleWindows = allWindows.filter { !$0.isMinimized }
-        let isFrontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleIdentifier
-            && !runningApp.isHidden
-
-        // No AX windows can also mean every window is on another Space (AX
-        // can't see those): activate to switch Spaces instead of reopening.
-        if accessibilityGranted, allWindows.isEmpty {
-            if hasWindowOnAnotherSpace(pid: runningApp.processIdentifier) {
-                runningApp.unhide()
-                runningApp.activateTransferringFrontmost(options: [.activateAllWindows])
-            } else if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) {
-                openApplication(at: appURL)
-            }
-            return
-        }
-
-        // Running but every window is minimized: restore the most-recently-minimized.
-        if accessibilityGranted, visibleWindows.isEmpty, !allWindows.isEmpty,
-           let lastMinimized = WindowRegistry.shared.mostRecentlyMinimized(bundleIdentifier: bundleIdentifier) {
-            _ = restoreMinimizedWindow(lastMinimized)
-            return
-        }
-
-        // Already frontmost with at least one visible window: apply user preference.
-        if isFrontmost, !visibleWindows.isEmpty {
-            applyFrontmostAppTileClickBehavior(
-                runningApp: runningApp,
-                visibleWindows: visibleWindows
+        let windows = appWindows(bundleIdentifier: bundleIdentifier)
+        let visibleWindows = windows.filter { !$0.isMinimized }
+        let action = AppClick.action(
+            isStarting: !runningApp.isFinishedLaunching,
+            isFrontmost: !runningApp.isHidden
+                && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleIdentifier,
+            windows: accessibilityGranted
+                ? .init(visible: visibleWindows.count, minimized: windows.count - visibleWindows.count)
+                : nil
+        ) {
+            hasWindowOnAnotherSpace(
+                pid: runningApp.processIdentifier,
+                ignoring: Set(windows.compactMap(\.cgWindowID))
             )
-            return
         }
 
-        // Default: bring the app forward.
-        runningApp.unhide()
-        runningApp.activateTransferringFrontmost(options: [.activateAllWindows])
+        switch action {
+        case .launch, .reopen:
+            guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else { return }
+            if action == .launch {
+                openApplication(at: appURL)
+            } else {
+                reopenApplication(at: appURL)
+            }
+        case .activate:
+            runningApp.unhide()
+            runningApp.activateTransferringFrontmost(options: [.activateAllWindows])
+        case .restoreMinimized:
+            guard let window = WindowRegistry.shared.mostRecentlyMinimized(bundleIdentifier: bundleIdentifier) else { return }
+            _ = restoreMinimizedWindow(window)
+        case .frontmostBehavior:
+            applyFrontmostAppTileClickBehavior(runningApp: runningApp, visibleWindows: visibleWindows)
+        }
     }
 
     /// Whether the window server knows a live, ordinary window for `pid` that
     /// isn't on the active Space (ordered-in filters stale closed-window entries).
-    private func hasWindowOnAnotherSpace(pid: pid_t) -> Bool {
+    private func hasWindowOnAnotherSpace(pid: pid_t, ignoring known: Set<CGWindowID>) -> Bool {
         guard let entries = CGWindowListCopyWindowInfo([], kCGNullWindowID) as? [[String: Any]] else {
             return false
         }
@@ -165,7 +163,8 @@ final class WorkspaceService: ObservableObject {
                   (entry[kCGWindowLayer as String] as? Int) == 0,
                   ((entry[kCGWindowAlpha as String] as? Double) ?? 0) > 0,
                   (entry[kCGWindowIsOnscreen as String] as? Bool) != true,
-                  let windowID = entry[kCGWindowNumber as String] as? CGWindowID else {
+                  let windowID = entry[kCGWindowNumber as String] as? CGWindowID,
+                  !known.contains(windowID) else {
                 return false
             }
             return SLSWindowIsOrderedIn(connection, windowID)
@@ -263,7 +262,8 @@ final class WorkspaceService: ObservableObject {
 
         do {
             let shareableContent = try await shareableContentIncludingOffscreenWindows()
-            guard let shareableWindow = matchingShareableWindow(for: window, in: shareableContent.windows) else {
+            guard !Task.isCancelled,
+                  let shareableWindow = matchingShareableWindow(for: window, in: shareableContent.windows) else {
                 return false
             }
 
@@ -273,11 +273,15 @@ final class WorkspaceService: ObservableObject {
                 onFrame: onFrame
             )
             try await session.start()
+            // `stopLiveFocusPreview` can't stop a session that isn't stored yet.
+            guard !Task.isCancelled else {
+                session.stop()
+                return false
+            }
             liveFocusPreviewSession = session
             return true
         } catch {
             NSLog("[Docky] Live focus preview stream failed for \(window.windowIdentifier): \(error.localizedDescription)")
-            liveFocusPreviewSession = nil
             return false
         }
     }
@@ -501,6 +505,17 @@ final class WorkspaceService: ObservableObject {
         AppLaunchService.shared.open(appURL)
     }
 
+    /// Asks a running app for a window. `AppLaunchService` would show it as
+    /// starting.
+    private func reopenApplication(at appURL: URL) {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { _, error in
+            guard let error else { return }
+            NSLog("[Doca] Failed to reopen %@: %@", appURL.path, error.localizedDescription)
+        }
+    }
+
     func revealApplicationInFinder(bundleIdentifier: String) {
         guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
             return
@@ -637,6 +652,11 @@ final class WorkspaceService: ObservableObject {
         }
         observers.append(frontmostToken)
 
+        dockPresence = DockPresenceObserver { [weak self] app in
+            self?.refreshRunningApps()
+            WindowRegistry.shared.dockPresenceChanged(of: app)
+        }
+
         // Seed once so the first render after launch already reflects
         // whichever app was foreground when Docky came up.
         updateFrontmost(NSWorkspace.shared.frontmostApplication)
@@ -659,12 +679,9 @@ final class WorkspaceService: ObservableObject {
 
     /// Follows the registry's window list.
     ///
-    /// Also refreshes the running-apps list, to catch apps whose
-    /// `activationPolicy` promotes to `.regular` *after*
-    /// `didLaunchApplicationNotification` (some apps launch as `.prohibited`
-    /// or `.accessory` and only become dock-eligible once their first
-    /// window appears). That lists every running app, so once per burst of
-    /// window changes is enough.
+    /// Also refreshes the running-apps list, to catch apps that never report
+    /// having finished launching. That lists every running app, so once per
+    /// burst of window changes is enough.
     private func subscribeToRegistry() {
         WindowRegistry.shared.$windows
             .receive(on: DispatchQueue.main)
@@ -820,6 +837,8 @@ final class WorkspaceService: ObservableObject {
 
             guard let preview = await captureAppWindowPreview(for: window, shareableContentCache: previewContentCache),
                   PermissionsService.shared.screenCapture == .granted,
+                  // After `captureTimeout` a newer capture may have overtaken this one.
+                  appWindowPictures[id].map({ $0.takenAt < start }) ?? true,
                   WindowRegistry.shared.windows.contains(where: { $0.windowIdentifier == id }) else {
                 continue
             }
@@ -1236,6 +1255,38 @@ final class WorkspaceService: ObservableObject {
 
 private final class ShareableContentCache {
     var content: SCShareableContent?
+}
+
+/// Tells when an app gains or loses its Dock icon while it runs. Some menu bar
+/// apps do that each time their window opens or closes, and macOS only tells
+/// whoever observes the app itself.
+private final class DockPresenceObserver {
+    private let onChange: (NSRunningApplication) -> Void
+    private var runningApps: NSKeyValueObservation?
+    private var policies: [NSRunningApplication: NSKeyValueObservation] = [:]
+
+    init(onChange: @escaping (NSRunningApplication) -> Void) {
+        self.onChange = onChange
+        // The change only has the apps that came or went, so a helper process
+        // starting doesn't go through every running app.
+        runningApps = NSWorkspace.shared.observe(\.runningApplications, options: [.initial, .old, .new]) { [weak self] _, change in
+            let gone = change.oldValue ?? []
+            let new = change.newValue ?? []
+            DispatchQueue.main.async { self?.update(gone: gone, new: new) }
+        }
+    }
+
+    private func update(gone: [NSRunningApplication], new: [NSRunningApplication]) {
+        for app in gone where policies.removeValue(forKey: app) != nil {
+            // macOS doesn't always announce the end of an app that changed.
+            if app.isTerminated { onChange(app) }
+        }
+        for app in new {
+            policies[app] = app.observe(\.activationPolicy) { [weak self] app, _ in
+                DispatchQueue.main.async { self?.onChange(app) }
+            }
+        }
+    }
 }
 
 private final class LiveWindowPreviewSession: NSObject, SCStreamOutput {
