@@ -1058,6 +1058,13 @@ final class MainWindow: NSPanel {
             || (wasPressed && NSEvent.pressedMouseButtons & 1 != 0)
             || editMode.isActive
             || DockDragService.shared.kind != nil
+            // The Search widget is being typed in.
+            || (isKeyWindow && Self.allowsKeyWindow)
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        scheduleHideIfNeeded()
     }
 
     private func setVisibility(_ state: VisibilityState, animated: Bool) {
