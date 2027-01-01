@@ -1556,6 +1556,9 @@ final class MainWindow: NSPanel {
         isOutOfSight = visibilityState == .hidden
         isParked = false
         if isOutOfSight, fadesWhenHidden { park() }
+        // The last step of a slide can be a jump. The label heard of that move
+        // while the dock was still arriving, and hears of no other.
+        TileTooltipController.shared.update()
     }
 
     /// Moves a faded-out dock past every display. Left where it is, the
