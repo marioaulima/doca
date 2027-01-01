@@ -78,7 +78,6 @@ final class ApplicationInstallService {
             try fileManager.copyItem(at: sourceURL, to: destinationURL)
             clearPromptDeferral()
             relaunchMovedApp(at: destinationURL)
-            NSApp.terminate(nil)
             return true
         } catch {
             presentMoveFailureAlert(message: error.localizedDescription)
@@ -127,9 +126,16 @@ final class ApplicationInstallService {
     private func relaunchMovedApp(at destinationURL: URL) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
+        // Both copies share a bundle identifier, so without this macOS hands
+        // the request back to the copy that is about to quit.
+        configuration.createsNewApplicationInstance = true
         NSWorkspace.shared.openApplication(at: destinationURL, configuration: configuration) { _, error in
-            if let error {
-                NSLog("[Docky] Failed to relaunch moved app: \(error.localizedDescription)")
+            // Quitting before the launch is done would cancel it.
+            DispatchQueue.main.async {
+                if let error {
+                    NSLog("[Docky] Failed to relaunch moved app: \(error.localizedDescription)")
+                }
+                NSApp.terminate(nil)
             }
         }
     }
