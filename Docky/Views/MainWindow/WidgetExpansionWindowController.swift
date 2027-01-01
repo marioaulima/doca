@@ -124,6 +124,12 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
         }
     }
 
+    override func close() {
+        super.close()
+        // A closed window keeps its SwiftUI views alive and ticking.
+        window?.contentView = nil
+    }
+
     func dismiss(sourceTileID: String) {
         guard currentTileID == sourceTileID else { return }
         pendingDismissTask?.cancel()
