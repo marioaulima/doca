@@ -37,6 +37,8 @@ final class TileStatusStore {
     static let shared = TileStatusStore()
 
     private(set) var isEditing = false
+    /// Without it, `hasWindows` is false for every app.
+    private(set) var isAccessibilityGranted = false
 
     @ObservationIgnored private var apps: [String: AppTileStatus] = [:]
     @ObservationIgnored private var activities: [String: TileActivity] = [:]
@@ -87,6 +89,10 @@ final class TileStatusStore {
         }
         .store(in: &cancellables)
 
+        PermissionsService.shared.$accessibility.removeDuplicates().sink { [weak self] status in
+            self?.isAccessibilityGranted = status == .granted
+        }
+        .store(in: &cancellables)
         DockEditModeService.shared.$isActive.removeDuplicates().sink { [weak self] isActive in
             self?.isEditing = isActive
         }
