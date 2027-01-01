@@ -644,8 +644,10 @@ private struct WindowSwitcherCard: View {
                     .aspectRatio(contentMode: .fit)
                     .frame(maxWidth: previewWidth, maxHeight: previewHeight)
             } else {
-                Color.black.opacity(0.01)
-                    .frame(maxWidth: previewWidth, maxHeight: previewHeight)
+                Image(nsImage: IconCacheService.shared.displayedIcon(forBundleIdentifier: window.bundleIdentifier))
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 56, height: 56)
             }
         }
         .frame(width: previewWidth, height: previewHeight)

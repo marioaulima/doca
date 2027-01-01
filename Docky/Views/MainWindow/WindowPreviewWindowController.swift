@@ -34,6 +34,10 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
     private var dock = DockLayoutService.shared
     private var pendingDismissTask: Task<Void, Never>?
     private var dismissAnimationTask: Task<Void, Never>?
+    private var hostingView: NSHostingView<AnyView>?
+    /// Where the open preview points to, to fit it again when cards come and go.
+    private var anchor: (sourceFrame: CGRect, preferredEdge: NSRectEdge)?
+    private var windowCountSubscription: AnyCancellable?
 
     private init() {
         let window = NSWindow(
@@ -48,6 +52,13 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         window.isOpaque = false
         window.hasShadow = false
         super.init(window: window)
+
+        // `receive(on:)` because `@Published` sends before the value is set.
+        windowCountSubscription = WindowPreviewService.shared.$windows
+            .map(\.count)
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.fitToContent() }
     }
 
     @available(*, unavailable)
@@ -114,23 +125,10 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         dismissAnimationTask = nil
         beginDockVisibilityHoldIfNeeded()
 
-        // Two-pass sizing: measure the natural content, then re-host the
-        // root view inside an explicit centered frame so the content stays
-        // visually centered when the window is floored to the minimum
-        // size (one-card thumbnail layouts are narrower than 240pt, and
-        // NSHostingView would otherwise top-leading-align the content,
-        // leaving the visible card offset from the source tile's midX).
-        let sizingHostingView = NSHostingView(rootView: WindowPreviewWindowContent(sourceTileID: sourceTileID))
-        sizingHostingView.layoutSubtreeIfNeeded()
-        let fittingSize = sizingHostingView.fittingSize
-        let windowSize = CGSize(
-            width: max(fittingSize.width, 240),
-            height: max(fittingSize.height, 80)
-        )
-        let hostingView = NSHostingView(
-            rootView: WindowPreviewWindowContent(sourceTileID: sourceTileID)
-                .frame(width: windowSize.width, height: windowSize.height)
-        )
+        anchor = (sourceFrame, preferredEdge)
+        let (windowSize, rootView) = sizedContent(sourceTileID: sourceTileID)
+        let hostingView = NSHostingView(rootView: rootView)
+        self.hostingView = hostingView
 
         let finalOrigin = frameOrigin(
             for: windowSize,
@@ -154,6 +152,40 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         }
 
         return true
+    }
+
+    /// Two-pass sizing: measure the natural content, then host the
+    /// root view inside an explicit centered frame so the content stays
+    /// visually centered when the window is floored to the minimum
+    /// size (one-card thumbnail layouts are narrower than 240pt, and
+    /// NSHostingView would otherwise top-leading-align the content,
+    /// leaving the visible card offset from the source tile's midX).
+    private func sizedContent(sourceTileID: String) -> (size: CGSize, rootView: AnyView) {
+        let content = WindowPreviewWindowContent(sourceTileID: sourceTileID)
+        let sizingHostingView = NSHostingView(rootView: content)
+        sizingHostingView.layoutSubtreeIfNeeded()
+        let fittingSize = sizingHostingView.fittingSize
+        let size = CGSize(
+            width: max(fittingSize.width, 240),
+            height: max(fittingSize.height, 80)
+        )
+        return (size, AnyView(content.frame(width: size.width, height: size.height)))
+    }
+
+    /// A window opened or closed while its app's preview is showing.
+    private func fitToContent() {
+        guard let currentTileID, let anchor, let window, window.isVisible, let hostingView,
+              !WindowPreviewService.shared.windows.isEmpty else { return }
+        let (size, rootView) = sizedContent(sourceTileID: currentTileID)
+        guard size != window.frame.size else { return }
+
+        hostingView.rootView = rootView
+        let origin = frameOrigin(for: size, sourceFrame: anchor.sourceFrame, preferredEdge: anchor.preferredEdge)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Self.animationDuration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            window.animator().setFrame(CGRect(origin: origin, size: size), display: true)
+        }
     }
 
     func dismiss(sourceTileID: String) {
@@ -522,8 +554,10 @@ private struct WindowPreviewCard: View {
                     .aspectRatio(contentMode: .fit)
                     .frame(maxWidth: previewWidth, maxHeight: previewHeight)
             } else {
-                Color.black.opacity(0.01)
-                    .frame(maxWidth: previewWidth, maxHeight: previewHeight)
+                Image(nsImage: IconCacheService.shared.displayedIcon(forBundleIdentifier: window.bundleIdentifier))
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 56, height: 56)
             }
         }
         .frame(width: previewWidth, height: previewHeight)

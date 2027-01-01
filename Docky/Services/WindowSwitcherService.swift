@@ -114,6 +114,9 @@ final class WindowSwitcherService: ObservableObject {
         windows = latestWindows
         freezeWindowPreviews(for: latestWindows)
         isPresented = true
+        if resolvedLayout == .thumbnails {
+            WorkspaceService.shared.requestAppWindowPreviews(for: latestWindows)
+        }
 
         if latestWindows.isEmpty {
             // Show the chrome with a "No windows available" message
@@ -425,8 +428,10 @@ final class WindowSwitcherService: ObservableObject {
         var didChange = false
 
         for window in windows {
-            guard updatedPreviews[window.windowIdentifier] == nil,
-                  let preview = previews[window.windowIdentifier] else {
+            // Minimized windows already show the picture taken while minimizing.
+            guard !window.isMinimized || updatedPreviews[window.windowIdentifier] == nil,
+                  let preview = previews[window.windowIdentifier],
+                  updatedPreviews[window.windowIdentifier] !== preview else {
                 continue
             }
 

@@ -17,10 +17,11 @@
 //    switcher, tile click logic) read a ready snapshot instead of paying
 //    the enumeration cost each interaction.
 //
-//  Threading: this class is not `@MainActor`-annotated (matching the rest
-//  of the services) but all mutation happens on main — AX observers are
-//  added to the main run loop, and `NSWorkspace` notifications are
-//  delivered on the main queue.
+//  Threading: the list only changes on main — AX observers are added to the
+//  main run loop, and `NSWorkspace` notifications are delivered on the main
+//  queue. Asking an app about its windows blocks until it answers, so that
+//  happens in the background (`AXWindowReader`) and the result comes back to
+//  main. Only actions on a single window talk to its app from main.
 //
 
 import AppKit
@@ -29,8 +30,8 @@ import Combine
 import ScreenCaptureKit
 import os
 
-private let axWindowNumberAttribute = "AXWindowNumber" as CFString
-private let axCloseAction = "AXClose" as CFString
+nonisolated private let axWindowNumberAttribute = "AXWindowNumber" as CFString
+nonisolated private let axCloseAction = "AXClose" as CFString
 private let minimumTrackedWindowSize = CGSize(width: 100, height: 100)
 
 /// System helpers whose AX windows would leak into the switcher / preview if
@@ -46,8 +47,9 @@ private let filteredBundleIdentifiers: Set<String> = [
 
 /// Stable, opaque identity for an `AppWindow`. Backed by the
 /// `AXUIElement`'s CF identity — equal and hashable across the lifetime
-/// of the underlying window.
-nonisolated struct WindowID: Hashable {
+/// of the underlying window. `AXUIElement` is an immutable reference that any
+/// thread may use, hence `@unchecked Sendable` here and in `AppWindow`.
+nonisolated struct WindowID: Hashable, @unchecked Sendable {
     nonisolated fileprivate let element: AXUIElement
 
     nonisolated static func == (lhs: WindowID, rhs: WindowID) -> Bool {
@@ -69,7 +71,7 @@ nonisolated struct WindowID: Hashable {
 /// A window observed in the registry. Identity is the underlying
 /// `AXUIElement`; all other fields are best-effort snapshots updated as
 /// AX notifications arrive.
-struct AppWindow: Identifiable, Hashable {
+nonisolated struct AppWindow: Identifiable, Hashable, @unchecked Sendable {
     nonisolated fileprivate let element: AXUIElement
     nonisolated let bundleIdentifier: String
     nonisolated let processIdentifier: pid_t
@@ -103,6 +105,21 @@ struct AppWindow: Identifiable, Hashable {
     nonisolated func hash(into hasher: inout Hasher) {
         hasher.combine(WindowID(element: element))
     }
+
+    nonisolated fileprivate func with(title: String?, frame: CGRect?) -> AppWindow {
+        let title = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return AppWindow(
+            element: element,
+            bundleIdentifier: bundleIdentifier,
+            processIdentifier: processIdentifier,
+            appDisplayName: appDisplayName,
+            windowTitle: title.isEmpty ? appDisplayName : title,
+            isMinimized: isMinimized,
+            windowNumber: windowNumber,
+            cgWindowID: cgWindowID,
+            frame: frame
+        )
+    }
 }
 
 final class WindowRegistry: ObservableObject {
@@ -114,22 +131,16 @@ final class WindowRegistry: ObservableObject {
     /// hole that the next snapshot fills.
     @Published private(set) var windows: [AppWindow] = []
 
-    /// Fires when a window's cached preview should be evicted and re-
-    /// captured, even though the registry's `$windows` array hasn't
-    /// changed shape. Emitted on resize (aspect ratio changed) and on
-    /// focus-out (capture the outgoing window while it's still on top).
-    /// The associated value is `AppWindow.windowIdentifier`.
-    let previewInvalidations = PassthroughSubject<String, Never>()
-
-    /// Per-pid tracking of the AX-focused window so we can name the
-    /// outgoing window when focus changes. Only used to drive preview
-    /// invalidation; the canonical list ordering still lives in `windows`.
-    private var lastFocusedWindowIDByPID: [pid_t: WindowID] = [:]
-
-    /// Windows currently minimized, in observation order. Newest minimized
-    /// last — `last(where: bundleID:)` gives the most-recently minimized.
+    /// Windows currently minimized, in registry order. To find the one that
+    /// was minimized last, use `mostRecentlyMinimized(bundleIdentifier:)`.
     var minimized: [AppWindow] {
         windows.filter(\.isMinimized)
+    }
+
+    func mostRecentlyMinimized(bundleIdentifier: String) -> AppWindow? {
+        let candidates = windows.filter { $0.isMinimized && $0.bundleIdentifier == bundleIdentifier }
+        let id = minimizeOrder.mostRecent(among: candidates.map(\.id))
+        return candidates.first { $0.id == id }
     }
 
     /// Windows that are visible (non-minimized) and large enough to be
@@ -137,10 +148,7 @@ final class WindowRegistry: ObservableObject {
     /// `isCapturable`, so windows the switcher / preview pipeline can't
     /// usefully represent never leak through.
     var visible: [AppWindow] {
-        windows.filter { window in
-            guard !window.isMinimized else { return false }
-            return isCapturable(window)
-        }
+        switchable(includeMinimized: false)
     }
 
     /// Same as `visible` but optionally folds minimized windows back in
@@ -150,11 +158,19 @@ final class WindowRegistry: ObservableObject {
     /// which would otherwise filter them out) and are kept whenever
     /// they have a `cgWindowID` to identify them.
     func switchable(includeMinimized: Bool) -> [AppWindow] {
-        windows.filter { window in
+        switchable(windows, includeMinimized: includeMinimized)
+    }
+
+    func switchable(_ candidates: [AppWindow], includeMinimized: Bool) -> [AppWindow] {
+        guard !candidates.isEmpty else { return [] }
+        // One snapshot for the whole pass: asking the WindowServer about each
+        // window separately takes about as long as listing all of them.
+        let onScreenSizes = Self.onScreenWindowSizes()
+        return candidates.filter { window in
             if window.isMinimized {
                 return includeMinimized && window.cgWindowID != nil
             }
-            return isCapturable(window)
+            return isCapturable(window, onScreenSizes: onScreenSizes)
         }
     }
 
@@ -162,41 +178,49 @@ final class WindowRegistry: ObservableObject {
     /// still reports bounds for it, and those bounds are large enough
     /// to be a real content window (>= 100x100). Filters out auxiliary
     /// overlays, menu-bar strips, and AX entries whose underlying CG
-    /// window has already gone away. Independent of minimized state —
-    /// per-tile hover previews legitimately want minimized windows so
-    /// long as they're real windows.
-    func isCapturable(_ window: AppWindow) -> Bool {
+    /// window has already gone away.
+    private func isCapturable(_ window: AppWindow, onScreenSizes: [CGWindowID: CGSize]) -> Bool {
         if let size = window.frame?.size,
            size.width < minimumTrackedWindowSize.width
             || size.height < minimumTrackedWindowSize.height {
             return false
         }
         guard let cgWindowID = window.cgWindowID,
-              let cgFrame = cgWindowFrame(forID: cgWindowID) else {
+              let size = onScreenSizes[cgWindowID] else {
             return false
         }
-        return cgFrame.width >= minimumTrackedWindowSize.width
-            && cgFrame.height >= minimumTrackedWindowSize.height
+        return size.width >= minimumTrackedWindowSize.width
+            && size.height >= minimumTrackedWindowSize.height
     }
 
-    /// OS-reported bounds for a CGWindowID, or nil when the window no
-    /// longer exists from the WindowServer's perspective.
-    private func cgWindowFrame(forID cgWindowID: CGWindowID) -> CGRect? {
-        let descriptions = CGWindowListCopyWindowInfo(
-            [.optionIncludingWindow],
-            cgWindowID
-        ) as? [[String: Any]] ?? []
-        guard let entry = descriptions.first,
-              let boundsDict = entry[kCGWindowBounds as String] as? [String: Any] else {
-            return nil
+    private static func onScreenWindowSizes() -> [CGWindowID: CGSize] {
+        let descriptions = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        var sizes: [CGWindowID: CGSize] = [:]
+        for entry in descriptions {
+            guard let id = entry[kCGWindowNumber as String] as? CGWindowID,
+                  let bounds = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { continue }
+            sizes[id] = frame.size
         }
-        return CGRect(
-            x: (boundsDict["X"] as? CGFloat) ?? 0,
-            y: (boundsDict["Y"] as? CGFloat) ?? 0,
-            width: (boundsDict["Width"] as? CGFloat) ?? 0,
-            height: (boundsDict["Height"] as? CGFloat) ?? 0
-        )
+        return sizes
     }
+
+    /// How long an app gets to answer one Accessibility call. Calls made on
+    /// the main thread stall the dock for up to this long.
+    nonisolated static let messagingTimeout: Float = 0.25
+
+    /// Concurrent, so an app that hangs only holds up its own windows.
+    nonisolated private static let accessibilityQueue = DispatchQueue(
+        label: "Doca.WindowRegistry.accessibility",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    private var readSchedules: [pid_t: WindowReadSchedule] = [:]
+    /// What the next read of each app has to find out.
+    private var pendingReads: [pid_t: WindowReadRequest] = [:]
+    private var focusOrder = FocusOrder<WindowID>()
+    private var minimizeOrder = MinimizeOrder<WindowID>()
 
     private var applicationObservers: [pid_t: AXObserver] = [:]
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -258,23 +282,23 @@ final class WindowRegistry: ObservableObject {
             return false
         }
 
-        guard let element = liveElement(for: window) else {
-            return false
+        let element: AXUIElement
+        switch reach(window) {
+        case .ready(let live): element = live
+        case .busy: return focusBusyApp(window)
+        case .gone: return false
         }
 
-        let restored: Bool
-        if window.isMinimized {
-            restored = AXUIElementSetAttributeValue(
-                element,
-                kAXMinimizedAttribute as CFString,
-                kCFBooleanFalse
-            ) == .success
-        } else {
-            restored = true
-        }
+        let restored = window.isMinimized ? Self.setMinimized(false, element) : true
 
         if let cgWindowID = window.cgWindowID,
-           focusViaSLPS(pid: window.processIdentifier, cgWindowID: cgWindowID, element: element) {
+           bringForwardViaSLPS(pid: window.processIdentifier, cgWindowID: cgWindowID) {
+            // Best-effort: AX raise to confirm Z-order in AX, and mark as main so
+            // the app's "main window changed" hooks fire. Failures here don't
+            // unwind — the SLPS call already brought the window front.
+            _ = Self.raise(element)
+            _ = AXUIElementSetAttributeValue(element, kAXMainWindowAttribute as CFString, kCFBooleanTrue)
+
             // SLPS doesn't unhide the app process itself; if it was hidden,
             // surface it now so its windows can actually display.
             if let runningApp = NSRunningApplication(processIdentifier: window.processIdentifier),
@@ -287,7 +311,7 @@ final class WindowRegistry: ObservableObject {
         // Legacy fallback: raise via AX, then activate the whole app. This
         // brings every window of the app forward — what we're trying to avoid
         // — but it's the only thing that works when CGWindowID lookup fails.
-        let raised = AXUIElementPerformAction(element, kAXRaiseAction as CFString) == .success
+        let raised = Self.raise(element)
 
         if let runningApp = NSRunningApplication(processIdentifier: window.processIdentifier) {
             DispatchQueue.main.async {
@@ -299,7 +323,25 @@ final class WindowRegistry: ObservableObject {
         return restored && raised
     }
 
-    private func focusViaSLPS(pid: pid_t, cgWindowID: CGWindowID, element: AXUIElement) -> Bool {
+    /// The WindowServer can show a window without its app's help. The app gets
+    /// the rest when it wakes up, without the dock waiting for it.
+    private func focusBusyApp(_ window: AppWindow) -> Bool {
+        let isMinimized = window.isMinimized
+        sendInBackground(to: window) { element in
+            (!isMinimized || Self.setMinimized(false, element)) && Self.raise(element)
+        }
+
+        let runningApp = NSRunningApplication(processIdentifier: window.processIdentifier)
+        if runningApp?.isHidden == true { runningApp?.unhide() }
+        if let cgWindowID = window.cgWindowID,
+           bringForwardViaSLPS(pid: window.processIdentifier, cgWindowID: cgWindowID) {
+            return true
+        }
+        runningApp?.activateTransferringFrontmost()
+        return runningApp != nil
+    }
+
+    private func bringForwardViaSLPS(pid: pid_t, cgWindowID: CGWindowID) -> Bool {
         var psn = ProcessSerialNumber()
         guard GetProcessForPID(pid, &psn) == noErr else { return false }
 
@@ -309,13 +351,6 @@ final class WindowRegistry: ObservableObject {
         // Synthetic event handshake — without this the window comes up but
         // keyboard input still routes to the previous app.
         slpsMakeKeyWindow(psn: &psn, windowID: cgWindowID)
-
-        // Best-effort: AX raise to confirm Z-order in AX, and mark as main so
-        // the app's "main window changed" hooks fire. Failures here don't
-        // unwind — the SLPS call already brought the window front.
-        _ = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
-        _ = AXUIElementSetAttributeValue(element, kAXMainWindowAttribute as CFString, kCFBooleanTrue)
-
         return true
     }
 
@@ -326,15 +361,15 @@ final class WindowRegistry: ObservableObject {
             return false
         }
 
-        guard let element = liveElement(for: window) else {
+        switch reach(window) {
+        case .ready(let element):
+            return Self.setMinimized(true, element)
+        case .busy:
+            sendInBackground(to: window) { Self.setMinimized(true, $0) }
+            return false
+        case .gone:
             return false
         }
-
-        return AXUIElementSetAttributeValue(
-            element,
-            kAXMinimizedAttribute as CFString,
-            kCFBooleanTrue
-        ) == .success
     }
 
     @discardableResult
@@ -344,13 +379,15 @@ final class WindowRegistry: ObservableObject {
             return false
         }
 
-        guard let element = liveElement(for: window) else {
+        switch reach(window) {
+        case .ready(let element):
+            return Self.close(element)
+        case .busy:
+            sendInBackground(to: window) { Self.close($0) }
+            return false
+        case .gone:
             return false
         }
-        if AXUIElementPerformAction(element, axCloseAction) == .success {
-            return true
-        }
-        return closeViaButton(element)
     }
 
     /// Presses the window's green zoom button via AX. Mirrors what the user
@@ -363,20 +400,8 @@ final class WindowRegistry: ObservableObject {
             return false
         }
 
-        guard let element = liveElement(for: window) else { return false }
-
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-                element,
-                kAXZoomButtonAttribute as CFString,
-                &value
-              ) == .success,
-              let value,
-              CFGetTypeID(value) == AXUIElementGetTypeID() else {
-            return false
-        }
-        let zoomButton = value as! AXUIElement
-        return AXUIElementPerformAction(zoomButton, kAXPressAction as CFString) == .success
+        guard case .ready(let element) = reach(window) else { return false }
+        return Self.press(kAXZoomButtonAttribute as CFString, of: element)
     }
 
     /// Resize-and-move via AX. No permission alert: callers (background
@@ -391,7 +416,7 @@ final class WindowRegistry: ObservableObject {
               let sizeValue = AXValueCreate(.cgSize, &size)
         else { return false }
 
-        guard let element = liveElement(for: window) else { return false }
+        guard case .ready(let element) = reach(window) else { return false }
         // Enhanced UI animates AX frame changes. A following position write
         // can then see the old, full-width frame and get clamped to its edge.
         // Disable it only for this transaction and restore the app's setting.
@@ -422,46 +447,80 @@ final class WindowRegistry: ObservableObject {
         return posResult == .success && sizeResult == .success
     }
 
-    /// Returns a live `AXUIElement` for the window's logical identity, or nil
-    /// when the window is truly gone. Probes the cached element with a cheap
-    /// position read; if AX no longer answers, re-syncs the app and tries to
-    /// relocate the same window by `cgWindowID` (the only stable cross-element
-    /// identifier we keep). Skipping this lets stale element pointers silently
-    /// no-op `focus`/`minimize`/`close`/`resize`.
-    private func liveElement(for window: AppWindow) -> AXUIElement? {
-        if isElementResponsive(window.element) {
-            return window.element
-        }
-        syncWindows(for: window.processIdentifier)
-        guard let cgID = window.cgWindowID else { return nil }
-        return windows.first(where: {
-            $0.processIdentifier == window.processIdentifier && $0.cgWindowID == cgID
-        })?.element
+    private enum Reachability {
+        case ready(AXUIElement)
+        /// The app didn't answer in time.
+        case busy
+        case gone
     }
 
-    private func isElementResponsive(_ element: AXUIElement) -> Bool {
+    /// Returns a live `AXUIElement` for the window's logical identity. Probes
+    /// the cached element with a cheap position read; if it is no longer
+    /// valid, re-reads the app and tries to relocate the same window by
+    /// `cgWindowID` (the only stable cross-element identifier we keep).
+    /// Skipping this lets stale element pointers silently no-op
+    /// `focus`/`minimize`/`close`/`resize`.
+    ///
+    /// Waits for the app, so a stuck one must be noticed here and not asked
+    /// again on the main thread.
+    private func reach(_ window: AppWindow) -> Reachability {
         var value: CFTypeRef?
-        return AXUIElementCopyAttributeValue(
+        switch AXUIElementCopyAttributeValue(window.element, kAXPositionAttribute as CFString, &value) {
+        case .success: return .ready(window.element)
+        case .cannotComplete: return .busy
+        default: break
+        }
+
+        let pid = window.processIdentifier
+        guard let cgID = window.cgWindowID,
+              let app = NSRunningApplication(processIdentifier: pid),
+              let read = AXWindowReader.read(WindowReadJob(app: app, request: WindowReadRequest(isFull: true)))?.windows
+        else { return .gone }
+
+        readSchedules[pid]?.listChanged()
+        setWindows(WindowListRules.merge(windows, read: read) { $0.processIdentifier == pid })
+        guard let match = windows.first(where: { $0.processIdentifier == pid && $0.cgWindowID == cgID }) else {
+            return .gone
+        }
+        return .ready(match.element)
+    }
+
+    /// For an app that isn't answering: keeps trying for about a second in the
+    /// background. `action` may run again after a try that did go through.
+    private func sendInBackground(to window: AppWindow, _ action: @escaping @Sendable (AXUIElement) -> Bool) {
+        let id = window.id
+        Self.accessibilityQueue.async {
+            for _ in 0..<4 {
+                if action(id.element) { return }
+            }
+        }
+    }
+
+    nonisolated private static func setMinimized(_ minimized: Bool, _ element: AXUIElement) -> Bool {
+        AXUIElementSetAttributeValue(
             element,
-            kAXPositionAttribute as CFString,
-            &value
+            kAXMinimizedAttribute as CFString,
+            minimized ? kCFBooleanTrue : kCFBooleanFalse
         ) == .success
     }
 
-    private func closeViaButton(_ windowElement: AXUIElement) -> Bool {
+    nonisolated private static func raise(_ element: AXUIElement) -> Bool {
+        AXUIElementPerformAction(element, kAXRaiseAction as CFString) == .success
+    }
+
+    nonisolated private static func close(_ element: AXUIElement) -> Bool {
+        if AXUIElementPerformAction(element, axCloseAction) == .success { return true }
+        return press(kAXCloseButtonAttribute as CFString, of: element)
+    }
+
+    nonisolated private static func press(_ button: CFString, of windowElement: AXUIElement) -> Bool {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-                windowElement,
-                kAXCloseButtonAttribute as CFString,
-                &value
-              ) == .success,
+        guard AXUIElementCopyAttributeValue(windowElement, button, &value) == .success,
               let value,
               CFGetTypeID(value) == AXUIElementGetTypeID() else {
             return false
         }
-
-        let closeButton = value as! AXUIElement
-        return AXUIElementPerformAction(closeButton, kAXPressAction as CFString) == .success
+        return AXUIElementPerformAction(value as! AXUIElement, kAXPressAction as CFString) == .success
     }
 
     // MARK: - Observation lifecycle
@@ -475,7 +534,6 @@ final class WindowRegistry: ObservableObject {
         for app in apps {
             installObserver(for: app)
         }
-        rebuildSnapshot()
     }
 
     private func stopObserving() {
@@ -496,9 +554,11 @@ final class WindowRegistry: ObservableObject {
         }
         applicationObservers.removeAll()
 
-        if !windows.isEmpty {
-            windows = []
-        }
+        screenCaptureReconciliationTask?.cancel()
+        pendingReads.removeAll()
+        // Kept, not removed, so reads still on their way are recognized as old.
+        for pid in Array(readSchedules.keys) { readSchedules[pid]?.cancel() }
+        setWindows([])
     }
 
     private func subscribeToWorkspaceLifecycle() {
@@ -532,7 +592,7 @@ final class WindowRegistry: ObservableObject {
                 queue: .main
             ) { [weak self] notification in
                 guard let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier else { return }
-                self?.syncWindows(for: pid)
+                self?.requestRead(of: pid, WindowReadRequest(isFull: true, checksForMissingWindows: true), .now)
             },
             // AX's view of windows can drift after a Space switch — windows on
             // the now-inactive Space sometimes get hidden/shown inconsistently.
@@ -542,7 +602,7 @@ final class WindowRegistry: ObservableObject {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.rebuildSnapshot()
+                self?.readAllApps()
             },
         ]
     }
@@ -553,10 +613,6 @@ final class WindowRegistry: ObservableObject {
             return
         }
         installObserver(for: app)
-        // AX may not be ready immediately after launch — defer one tick.
-        DispatchQueue.main.async { [weak self] in
-            self?.syncWindows(for: app.processIdentifier)
-        }
     }
 
     private func handleAppTerminated(_ notification: Notification) {
@@ -565,6 +621,7 @@ final class WindowRegistry: ObservableObject {
         }
         removeObserver(for: app.processIdentifier)
         removeWindows(for: app.processIdentifier)
+        readSchedules[app.processIdentifier] = nil
     }
 
     private func currentRegularApps() -> [NSRunningApplication] {
@@ -586,6 +643,8 @@ final class WindowRegistry: ObservableObject {
 
     // MARK: - Per-app AX observer
 
+    /// Starts listening to `app` and then reads its windows, so nothing that
+    /// happens in between is missed.
     private func installObserver(for app: NSRunningApplication) {
         let pid = app.processIdentifier
         guard pid > 0,
@@ -596,38 +655,41 @@ final class WindowRegistry: ObservableObject {
         var observer: AXObserver?
         let createStatus = AXObserverCreate(pid, axObserverCallback, &observer)
         guard createStatus == .success, let observer else {
+            requestRead(of: pid, WindowReadRequest(isFull: true, checksForMissingWindows: true), .now)
             return
         }
 
         applicationObservers[pid] = observer
-
-        let appElement = AXUIElementCreateApplication(pid)
-        let context = Unmanaged.passUnretained(self).toOpaque()
-
-        let notifications: [CFString] = [
-            kAXWindowCreatedNotification as CFString,
-            kAXUIElementDestroyedNotification as CFString,
-            kAXWindowMovedNotification as CFString,
-            kAXWindowResizedNotification as CFString,
-            kAXWindowMiniaturizedNotification as CFString,
-            kAXWindowDeminiaturizedNotification as CFString,
-            kAXTitleChangedNotification as CFString,
-            kAXFocusedWindowChangedNotification as CFString,
-            kAXMainWindowChangedNotification as CFString,
-            kAXApplicationActivatedNotification as CFString,
-            kAXApplicationHiddenNotification as CFString,
-            kAXApplicationShownNotification as CFString,
-        ]
-
-        for name in notifications {
-            _ = AXObserverAddNotification(observer, appElement, name, context)
-        }
-
         CFRunLoopAddSource(
             CFRunLoopGetMain(),
             AXObserverGetRunLoopSource(observer),
             .commonModes
         )
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        registerNotifications(ObserverRegistration(observer: observer, pid: pid, context: context), attempt: 0)
+    }
+
+    /// Registering asks the app once per notification, so it can't happen on
+    /// the main thread. An app that just launched may not answer yet.
+    private func registerNotifications(_ registration: ObserverRegistration, attempt: Int) {
+        Self.accessibilityQueue.async { [weak self] in
+            let registered = registration.register()
+            DispatchQueue.main.async {
+                guard let self, self.applicationObservers[registration.pid] === registration.observer else { return }
+                if registered || attempt == 0 {
+                    self.requestRead(
+                        of: registration.pid,
+                        WindowReadRequest(isFull: true, checksForMissingWindows: true),
+                        .now
+                    )
+                }
+                guard !registered, attempt < WindowReadSchedule.retryDelays.count else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + WindowReadSchedule.retryDelays[attempt]) {
+                    guard self.applicationObservers[registration.pid] === registration.observer else { return }
+                    self.registerNotifications(registration, attempt: attempt + 1)
+                }
+            }
+        }
     }
 
     private func removeObserver(for pid: pid_t) {
@@ -652,6 +714,8 @@ final class WindowRegistry: ObservableObject {
     ) {
         guard let pid = pid(for: observer) else { return }
         let name = notificationName as String
+        let id = WindowID(element: element)
+        let isKnown = windows.contains { $0.id == id }
 
         switch name {
         case kAXFocusedWindowChangedNotification,
@@ -659,178 +723,421 @@ final class WindowRegistry: ObservableObject {
             // Per-window MRU: the notification's element IS the now-focused
             // window. Move just that one to the front; the app's other
             // windows stay where they were in the global list.
-            let newFocusedID = WindowID(element: element)
-            invalidateOutgoingFocusedPreview(pid: pid, newFocusedID: newFocusedID)
-            lastFocusedWindowIDByPID[pid] = newFocusedID
-            bumpWindowToTop(element: element, pid: pid)
+            let moment = focusOrder.nextMoment()
+            if isKnown {
+                setWindows(movingToFront(id, at: moment, in: windows))
+            } else {
+                requestRead(of: pid, WindowReadRequest(focus: .init(target: .window(id), moment: moment)), .now)
+            }
 
         case kAXApplicationActivatedNotification,
              kAXApplicationShownNotification:
-            // App-level signal — query AX for the currently focused window
-            // and bump only that one (not the app's whole block).
-            bumpFocusedWindowToTop(pid: pid)
+            // App-level signal — ask for the currently focused window and
+            // move only that one (not the app's whole block).
+            let moment = focusOrder.nextMoment()
+            requestRead(of: pid, WindowReadRequest(focus: .init(target: .ask, moment: moment)), .now)
 
         case kAXWindowCreatedNotification,
              kAXWindowMiniaturizedNotification,
              kAXWindowDeminiaturizedNotification:
             // These can fire for background apps (e.g., "open in new window"
             // from a notification). Don't bump — just refresh in place.
-            syncWindows(for: pid)
+            requestRead(of: pid, WindowReadRequest(isFull: true, checksForMissingWindows: true), .now)
 
-        case kAXWindowMovedNotification:
-            updateFrameOrSync(element: element, pid: pid)
-
-        case kAXWindowResizedNotification:
-            // Aspect ratio likely changed; the cached thumbnail will look
-            // squished in the preview card. Drop it before the frame
-            // update so the refresh that follows kicks off a recapture.
-            let target = WindowID(element: element)
-            if let resized = windows.first(where: { $0.id == target }) {
-                previewInvalidations.send(resized.windowIdentifier)
-            }
-            updateFrameOrSync(element: element, pid: pid)
+        case kAXWindowMovedNotification,
+             kAXWindowResizedNotification:
+            // Dragging sends dozens of these a second.
+            requestRead(
+                of: pid,
+                isKnown
+                    ? WindowReadRequest(changed: [id])
+                    : WindowReadRequest(isFull: true, checksForMissingWindows: true),
+                .soon
+            )
 
         case kAXTitleChangedNotification:
-            updateTitleOrSync(element: element, pid: pid)
+            // Title-changed can fire for non-window elements (menu items,
+            // sheets); ignore unless we know the window.
+            guard isKnown else { return }
+            requestRead(of: pid, WindowReadRequest(changed: [id]), .soon)
 
         case kAXApplicationHiddenNotification:
             removeWindows(for: pid)
 
         case kAXUIElementDestroyedNotification:
-            removeWindow(matching: element, pid: pid)
+            if isKnown {
+                readSchedules[pid]?.listChanged()
+                setWindows(windows.filter { $0.id != id })
+            } else {
+                // Element pointer mismatch can happen for some apps — fall back
+                // to a per-app read to keep state correct.
+                requestRead(of: pid, WindowReadRequest(isFull: true, checksForMissingWindows: true), .soon)
+            }
 
         default:
             break
         }
     }
 
+    // MARK: - Background reads
+
+    private func requestRead(
+        of pid: pid_t,
+        _ request: WindowReadRequest,
+        _ urgency: WindowReadSchedule.Urgency
+    ) {
+        guard observationsActive, pid > 0 else { return }
+        pendingReads[pid, default: WindowReadRequest()].add(request)
+        perform(readSchedules[pid, default: WindowReadSchedule()].request(urgency), for: pid)
+    }
+
+    private func perform(_ step: WindowReadSchedule.Step, for pid: pid_t) {
+        switch step {
+        case .none:
+            break
+        case .wait(let delay, let ticket):
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, let step = self.readSchedules[pid]?.waitEnded(ticket: ticket) else { return }
+                self.perform(step, for: pid)
+            }
+        case .read(let ticket):
+            startRead(of: pid, ticket: ticket)
+        }
+    }
+
+    private func startRead(of pid: pid_t, ticket: Int) {
+        guard let app = NSRunningApplication(processIdentifier: pid), shouldTrack(app) else {
+            removeWindows(for: pid)
+            return
+        }
+
+        let request = pendingReads.removeValue(forKey: pid) ?? WindowReadRequest()
+        let job = WindowReadJob(
+            app: app,
+            request: request,
+            changedWindows: windows.filter { request.changed.contains($0.id) }
+        )
+        Self.accessibilityQueue.async { [weak self] in
+            let result = AXWindowReader.read(job)
+            DispatchQueue.main.async {
+                self?.finishRead(job, ticket: ticket, result: result)
+            }
+        }
+    }
+
+    private func finishRead(_ job: WindowReadJob, ticket: Int, result: WindowReadResult?) {
+        let pid = job.processIdentifier
+        switch readSchedules[pid]?.finish(ticket: ticket, failed: result == nil) {
+        case .apply(let next):
+            if let result { apply(result, of: job) }
+            perform(next, for: pid)
+        case .discard(let next):
+            // Ask the same again, together with whatever came up meanwhile.
+            var request = job.request
+            if let newer = pendingReads[pid] { request.add(newer) }
+            pendingReads[pid] = request
+            perform(next, for: pid)
+        case .ignore, nil:
+            break
+        }
+    }
+
+    private func apply(_ result: WindowReadResult, of job: WindowReadJob) {
+        let pid = job.processIdentifier
+        var next: [AppWindow]
+        if let read = result.windows {
+            next = WindowListRules.merge(windows, read: read) { $0.processIdentifier == pid }
+        } else {
+            next = WindowListRules.patch(windows, with: result.changedWindows)
+        }
+
+        if let focused = result.focused, let moment = job.request.focus?.moment {
+            // Some apps hand out a different element for the same window, so
+            // fall back to the system's window number.
+            let match = next.first { $0.id == focused.id } ?? next.first {
+                $0.processIdentifier == pid && $0.cgWindowID != nil && $0.cgWindowID == focused.cgWindowID
+            }
+            if let match {
+                next = movingToFront(match.id, at: moment, in: next)
+            } else if result.windows == nil {
+                // A window we haven't seen yet. Look for it once.
+                requestRead(
+                    of: pid,
+                    WindowReadRequest(
+                        isFull: true,
+                        checksForMissingWindows: true,
+                        focus: .init(target: .window(focused.id), moment: moment)
+                    ),
+                    .now
+                )
+            }
+        }
+
+        setWindows(next)
+        if job.request.checksForMissingWindows { scheduleScreenCaptureReconciliation() }
+    }
+
     // MARK: - Snapshot mutation
 
-    private func rebuildSnapshot() {
-        var collected: [AppWindow] = []
-        for app in currentRegularApps() {
-            collected.append(contentsOf: enumerateWindows(for: app))
-        }
-        applyOrdered(collected)
+    /// Every change goes through here, so the list is published once per
+    /// change and only when something is different.
+    private func setWindows(_ next: [AppWindow]) {
+        guard next != windows else { return }
+        minimizeOrder.update(minimized: next.filter(\.isMinimized).map(\.id))
+        focusOrder.forget(except: Set(next.map(\.id)))
+        windows = next
     }
 
-    private func syncWindows(for pid: pid_t) {
-        guard let app = NSRunningApplication(processIdentifier: pid),
-              app.activationPolicy == .regular else {
-            removeWindows(for: pid)
-            return
-        }
-
-        let updated = enumerateWindows(for: app)
-        replaceWindows(forPID: pid, with: updated)
+    private func movingToFront(_ id: WindowID, at moment: Int, in list: [AppWindow]) -> [AppWindow] {
+        let order = focusOrder.focus(id, at: moment, in: list.map(\.id))
+        let byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return order.compactMap { byID[$0] }
     }
 
-    /// Moves a single window to the front of the registry. Identifies the
-    /// window by AX element pointer first, falling back to CGWindowID if AX
-    /// returned a different element instance for the same window. Bypasses
-    /// `applyOrdered`, which deliberately preserves existing order — so this
-    /// is the only mutation path that actually changes ordering.
-    private func bumpWindowToTop(element: AXUIElement, pid: pid_t) {
-        let target = WindowID(element: element)
-        if let index = windows.firstIndex(where: { $0.id == target }) {
-            // Already at the top — skip the mutation so we don't fire a
-            // spurious @Published update.
-            guard index != 0 else { return }
-            let window = windows.remove(at: index)
-            windows.insert(window, at: 0)
-            return
+    private func readAllApps() {
+        let pids = currentRegularApps().map(\.processIdentifier)
+        setWindows(windows.filter { pids.contains($0.processIdentifier) })
+        for pid in pids {
+            requestRead(of: pid, WindowReadRequest(isFull: true), .now)
         }
-
-        // AX element identity didn't match — try the system CGWindowID.
-        var wid: CGWindowID = 0
-        if _AXUIElementGetWindow(element, &wid) == .success,
-           wid != 0,
-           let index = windows.firstIndex(where: { $0.cgWindowID == wid }) {
-            guard index != 0 else { return }
-            let window = windows.remove(at: index)
-            windows.insert(window, at: 0)
-            return
-        }
-
-        // Last resort: window isn't in the registry yet. Refresh the app's
-        // windows so the next focus event (or the AX-create notification we
-        // raced against) lands cleanly.
-        syncWindows(for: pid)
     }
 
-    /// Looks up the app's currently focused window via AX and bumps just
-    /// that one to the front. Used when the notification carries the app
-    /// element rather than a window element.
-    private func bumpFocusedWindowToTop(pid: pid_t) {
-        guard let app = NSRunningApplication(processIdentifier: pid),
-              app.activationPolicy == .regular else {
-            removeWindows(for: pid)
-            return
-        }
-
-        let appElement = AXUIElementCreateApplication(pid)
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-                appElement,
-                kAXFocusedWindowAttribute as CFString,
-                &value
-              ) == .success,
-              let value,
-              CFGetTypeID(value) == AXUIElementGetTypeID() else {
-            // No focused window reported — refresh in place so we at least
-            // pick up state changes (hide/unhide, fresh windows).
-            syncWindows(for: pid)
-            return
-        }
-
-        let focusedElement = value as! AXUIElement
-        bumpWindowToTop(element: focusedElement, pid: pid)
-    }
-
+    /// The windows known for `pid`. Also has them read again, because moving
+    /// into full screen isn't always announced; `windows` is published if that
+    /// finds a difference.
     func liveWindows(for pid: pid_t) -> [AppWindow] {
-        guard pid > 0,
-              let app = NSRunningApplication(processIdentifier: pid),
-              app.activationPolicy == .regular else { return [] }
-        return enumerateWindows(for: app)
+        requestRead(of: pid, WindowReadRequest(isFull: true), .soon)
+        return windows.filter { $0.processIdentifier == pid }
     }
 
-    private func enumerateWindows(for app: NSRunningApplication) -> [AppWindow] {
-        let pid = app.processIdentifier
-        guard pid > 0 else { return [] }
+    private func removeWindows(for pid: pid_t) {
+        readSchedules[pid]?.cancel()
+        pendingReads[pid] = nil
+        setWindows(windows.filter { $0.processIdentifier != pid })
+    }
 
-        let bundleID = app.bundleIdentifier ?? "pid:\(pid)"
-        let displayName = app.localizedName ?? bundleID
+    // MARK: - ScreenCaptureKit reconciliation
 
+    /// Debounced follow-up that compares the registry's on-screen windows
+    /// against ScreenCaptureKit's view. When SCK reports more on-screen
+    /// windows for a PID than the registry knows about, we re-enumerate
+    /// AX for that PID — usually catching a window AX hadn't yet
+    /// surfaced, with Phase 1's title/geometry fallback closing the gap
+    /// for AX entries that lack a direct CGWindowID.
+    ///
+    /// The cancel/replace loop coalesces bursts of AX notifications into
+    /// a single SCK round-trip, and the work itself is idempotent: if
+    /// the second AX pass still falls short, we exit silently rather
+    /// than scheduling another retry.
+    private func scheduleScreenCaptureReconciliation() {
+        guard PermissionsService.shared.screenCapture == .granted else { return }
+        screenCaptureReconciliationTask?.cancel()
+        screenCaptureReconciliationTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard let self, !Task.isCancelled else { return }
+            await self.reconcileWithScreenCapture()
+        }
+    }
+
+    @MainActor
+    private func reconcileWithScreenCapture() async {
+        let content: SCShareableContent
+        do {
+            content = try await SCShareableContent.excludingDesktopWindows(
+                false,
+                onScreenWindowsOnly: true
+            )
+        } catch {
+            return
+        }
+        guard observationsActive, !Task.isCancelled else { return }
+
+        var scWindowsByPID: [pid_t: Int] = [:]
+        for window in content.windows {
+            guard let app = window.owningApplication else { continue }
+            scWindowsByPID[pid_t(app.processID), default: 0] += 1
+        }
+
+        var registryOnScreenByPID: [pid_t: Int] = [:]
+        for window in windows where !window.isMinimized {
+            registryOnScreenByPID[window.processIdentifier, default: 0] += 1
+        }
+
+        for (pid, scCount) in scWindowsByPID {
+            let registryCount = registryOnScreenByPID[pid, default: 0]
+            guard scCount > registryCount,
+                  let app = NSRunningApplication(processIdentifier: pid), shouldTrack(app) else { continue }
+            // Without `checksForMissingWindows`, to avoid looping on a PID whose
+            // AX layer truly doesn't expose the window SCK sees.
+            requestRead(of: pid, WindowReadRequest(isFull: true), .soon)
+        }
+    }
+}
+
+// MARK: - Background reader
+
+private nonisolated struct WindowReadRequest: Sendable {
+    struct Focus: Sendable {
+        enum Target: Sendable {
+            case ask
+            case window(WindowID)
+        }
+
+        var target: Target
+        var moment: Int
+    }
+
+    /// Read every window of the app, not only the ones in `changed`.
+    var isFull = false
+    /// Compare with ScreenCaptureKit afterwards.
+    var checksForMissingWindows = false
+    /// Windows that moved, resized or changed title.
+    var changed: Set<WindowID> = []
+    var focus: Focus?
+
+    mutating func add(_ newer: WindowReadRequest) {
+        isFull = isFull || newer.isFull
+        checksForMissingWindows = checksForMissingWindows || newer.checksForMissingWindows
+        changed.formUnion(newer.changed)
+        focus = newer.focus ?? focus
+    }
+}
+
+/// Everything a read needs, so it never touches the registry.
+private nonisolated struct WindowReadJob: Sendable {
+    let processIdentifier: pid_t
+    let bundleIdentifier: String
+    let displayName: String
+    let request: WindowReadRequest
+    let changedWindows: [AppWindow]
+
+    init(app: NSRunningApplication, request: WindowReadRequest, changedWindows: [AppWindow] = []) {
+        processIdentifier = app.processIdentifier
+        bundleIdentifier = app.bundleIdentifier ?? "pid:\(app.processIdentifier)"
+        displayName = app.localizedName ?? bundleIdentifier
+        self.request = request
+        self.changedWindows = changedWindows
+    }
+}
+
+private nonisolated struct WindowReadResult: Sendable {
+    /// Every window of the app, or nil when only some were read.
+    var windows: [AppWindow]?
+    var changedWindows: [AppWindow] = []
+    var focused: (id: WindowID, cgWindowID: CGWindowID?)?
+}
+
+/// `AXObserver` may be used from any thread; only its run loop source is tied
+/// to the main one.
+private nonisolated struct ObserverRegistration: @unchecked Sendable {
+    let observer: AXObserver
+    let pid: pid_t
+    let context: UnsafeMutableRawPointer
+
+    /// False when the app didn't answer. Safe to repeat.
+    func register() -> Bool {
         let appElement = AXUIElementCreateApplication(pid)
+        let notifications = [
+            kAXWindowCreatedNotification,
+            kAXUIElementDestroyedNotification,
+            kAXWindowMovedNotification,
+            kAXWindowResizedNotification,
+            kAXWindowMiniaturizedNotification,
+            kAXWindowDeminiaturizedNotification,
+            kAXTitleChangedNotification,
+            kAXFocusedWindowChangedNotification,
+            kAXMainWindowChangedNotification,
+            kAXApplicationActivatedNotification,
+            kAXApplicationHiddenNotification,
+            kAXApplicationShownNotification,
+        ]
+        for name in notifications
+        where AXObserverAddNotification(observer, appElement, name as CFString, context) == .cannotComplete {
+            return false
+        }
+        return true
+    }
+}
 
+/// Reads windows through Accessibility, blocking until the app answers. Gives
+/// up at the first call that times out, so a stuck app costs one timeout and
+/// not one per attribute.
+private nonisolated struct AXWindowReader {
+    private var timedOut = false
+    private var serverWindows: [[String: Any]]?
+
+    /// Nil when the app didn't answer, which is not the same as no windows.
+    static func read(_ job: WindowReadJob) -> WindowReadResult? {
+        var reader = AXWindowReader()
+        let result = reader.run(job)
+        return reader.timedOut ? nil : result
+    }
+
+    private mutating func run(_ job: WindowReadJob) -> WindowReadResult? {
+        let appElement = AXUIElementCreateApplication(job.processIdentifier)
+        var result = WindowReadResult()
+        var readsAllWindows = job.request.isFull
+
+        switch job.request.focus?.target {
+        case .ask:
+            if let focused = elementAttribute(kAXFocusedWindowAttribute as CFString, of: appElement) {
+                result.focused = (WindowID(element: focused), systemWindowID(of: focused))
+            } else {
+                // No focused window reported — refresh in place so we at least
+                // pick up state changes (hide/unhide, fresh windows).
+                readsAllWindows = true
+            }
+        case .window(let id):
+            result.focused = (id, systemWindowID(of: id.element))
+        case nil:
+            break
+        }
+
+        if readsAllWindows {
+            guard let windows = allWindows(of: appElement, job: job) else { return nil }
+            result.windows = windows
+        } else {
+            for window in job.changedWindows {
+                if let updated = updatedDetails(of: window) { result.changedWindows.append(updated) }
+            }
+        }
+        return result
+    }
+
+    private mutating func allWindows(of appElement: AXUIElement, job: WindowReadJob) -> [AppWindow]? {
         var rawWindows: CFArray?
-        guard AXUIElementCopyAttributeValues(
-                appElement,
-                kAXWindowsAttribute as CFString,
-                0,
-                256,
-                &rawWindows
-              ) == .success,
-              let elements = rawWindows as? [AXUIElement] else {
-            return []
+        let status = call {
+            AXUIElementCopyAttributeValues(appElement, kAXWindowsAttribute as CFString, 0, 256, &rawWindows)
+        }
+        switch status {
+        case .success: break
+        case .cannotComplete, .failure, .apiDisabled, .invalidUIElement: return nil
+        default: return []
         }
 
         var seen = Set<WindowID>()
         var result: [AppWindow] = []
-        for element in elements where role(of: element) == kAXWindowRole as String {
-            let id = WindowID(element: element)
-            guard !seen.contains(id) else { continue }
-            seen.insert(id)
-            guard let window = makeAppWindow(
+        for element in rawWindows as? [AXUIElement] ?? []
+        where stringAttribute(kAXRoleAttribute as CFString, of: element) == kAXWindowRole as String {
+            guard seen.insert(WindowID(element: element)).inserted else { continue }
+            let window = makeAppWindow(
                 element: element,
-                bundleIdentifier: bundleID,
-                processIdentifier: pid,
-                appDisplayName: displayName
-            ) else { continue }
+                bundleIdentifier: job.bundleIdentifier,
+                processIdentifier: job.processIdentifier,
+                appDisplayName: job.displayName
+            )
             guard passesAppDiscriminator(window: window, element: element) else { continue }
             result.append(window)
         }
         return result
+    }
+
+    /// Title and frame only. Nil when the window is gone.
+    private mutating func updatedDetails(of window: AppWindow) -> AppWindow? {
+        let title = stringAttribute(kAXTitleAttribute as CFString, of: window.element)
+        let frame = frameAttribute(of: window.element)
+        guard title != nil || frame != nil else { return nil }
+        return window.with(title: title, frame: frame)
     }
 
     /// Per-bundle filters that strip AX entries known to be false
@@ -838,7 +1145,7 @@ final class WindowRegistry: ObservableObject {
     /// invisible launcher panels. The whitelist is kept narrow on
     /// purpose: each rule should be backed by a real, repeatable bug.
     /// Returns `true` when the candidate looks legit for that app.
-    private func passesAppDiscriminator(window: AppWindow, element: AXUIElement) -> Bool {
+    private mutating func passesAppDiscriminator(window: AppWindow, element: AXUIElement) -> Bool {
         let trimmedTitle = window.windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let bundleID = window.bundleIdentifier
         let frame = window.frame
@@ -876,12 +1183,12 @@ final class WindowRegistry: ObservableObject {
         return true
     }
 
-    private func makeAppWindow(
+    private mutating func makeAppWindow(
         element: AXUIElement,
         bundleIdentifier: String,
         processIdentifier: pid_t,
         appDisplayName: String
-    ) -> AppWindow? {
+    ) -> AppWindow {
         let title = stringAttribute(kAXTitleAttribute as CFString, of: element)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedTitle = (title?.isEmpty ?? true) ? appDisplayName : (title ?? appDisplayName)
@@ -908,209 +1215,56 @@ final class WindowRegistry: ObservableObject {
         )
     }
 
-    private func replaceWindows(forPID pid: pid_t, with updatedWindows: [AppWindow]) {
-        var next = windows
-        let insertIndex = next.firstIndex(where: { $0.processIdentifier == pid }) ?? next.count
-        next.removeAll { $0.processIdentifier == pid }
-        next.insert(contentsOf: updatedWindows, at: min(insertIndex, next.count))
-        applyOrdered(next)
-        scheduleScreenCaptureReconciliation()
-    }
-
-    // MARK: - ScreenCaptureKit reconciliation
-
-    /// Debounced follow-up that compares the registry's on-screen windows
-    /// against ScreenCaptureKit's view. When SCK reports more on-screen
-    /// windows for a PID than the registry knows about, we re-enumerate
-    /// AX for that PID — usually catching a window AX hadn't yet
-    /// surfaced, with Phase 1's title/geometry fallback closing the gap
-    /// for AX entries that lack a direct CGWindowID.
-    ///
-    /// The cancel/replace loop coalesces bursts of AX notifications into
-    /// a single SCK round-trip, and the work itself is idempotent: if
-    /// the second AX pass still falls short, we exit silently rather
-    /// than scheduling another retry.
-    private func scheduleScreenCaptureReconciliation() {
-        guard PermissionsService.shared.screenCapture == .granted else { return }
-        screenCaptureReconciliationTask?.cancel()
-        screenCaptureReconciliationTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(180))
-            guard let self, !Task.isCancelled else { return }
-            await self.reconcileWithScreenCapture()
-        }
-    }
-
-    @MainActor
-    private func reconcileWithScreenCapture() async {
-        let content: SCShareableContent
-        do {
-            content = try await SCShareableContent.excludingDesktopWindows(
-                false,
-                onScreenWindowsOnly: true
-            )
-        } catch {
-            return
-        }
-
-        var scWindowsByPID: [pid_t: Int] = [:]
-        for window in content.windows {
-            guard let app = window.owningApplication else { continue }
-            scWindowsByPID[pid_t(app.processID), default: 0] += 1
-        }
-
-        var registryOnScreenByPID: [pid_t: Int] = [:]
-        for window in windows where !window.isMinimized {
-            registryOnScreenByPID[window.processIdentifier, default: 0] += 1
-        }
-
-        for (pid, scCount) in scWindowsByPID {
-            let registryCount = registryOnScreenByPID[pid, default: 0]
-            guard scCount > registryCount else { continue }
-            guard let app = NSRunningApplication(processIdentifier: pid),
-                  app.activationPolicy == .regular,
-                  !filteredBundleIdentifiers.contains(app.bundleIdentifier ?? "") else {
-                continue
-            }
-            let refreshed = enumerateWindows(for: app)
-            // Bypass `replaceWindows` to avoid re-arming the reconciler
-            // and looping on a PID whose AX layer truly doesn't expose
-            // the window SCK sees.
-            var next = windows
-            let insertIndex = next.firstIndex(where: { $0.processIdentifier == pid }) ?? next.count
-            next.removeAll { $0.processIdentifier == pid }
-            next.insert(contentsOf: refreshed, at: min(insertIndex, next.count))
-            applyOrdered(next)
-        }
-    }
-
-    private func removeWindows(for pid: pid_t) {
-        lastFocusedWindowIDByPID.removeValue(forKey: pid)
-        guard windows.contains(where: { $0.processIdentifier == pid }) else { return }
-        windows.removeAll { $0.processIdentifier == pid }
-    }
-
-    /// Emits a preview-invalidation for the window that just lost focus
-    /// (the previous focused window of `pid`), so WorkspaceService can
-    /// drop its stale capture and grab a fresh one while the window is
-    /// still on top. No-op when the previous and new focused windows
-    /// are the same, or when we have no prior record for this pid.
-    private func invalidateOutgoingFocusedPreview(pid: pid_t, newFocusedID: WindowID) {
-        guard let previousID = lastFocusedWindowIDByPID[pid],
-              previousID != newFocusedID,
-              let outgoing = windows.first(where: { $0.id == previousID }) else {
-            return
-        }
-        previewInvalidations.send(outgoing.windowIdentifier)
-    }
-
-    private func removeWindow(matching element: AXUIElement, pid: pid_t) {
-        let target = WindowID(element: element)
-        if let index = windows.firstIndex(where: { $0.id == target }) {
-            windows.remove(at: index)
-        } else {
-            // Element pointer mismatch can happen for some apps — fall back
-            // to a per-app sync to keep state correct.
-            syncWindows(for: pid)
-        }
-    }
-
-    private func updateFrameOrSync(element: AXUIElement, pid: pid_t) {
-        let target = WindowID(element: element)
-        guard let index = windows.firstIndex(where: { $0.id == target }) else {
-            syncWindows(for: pid)
-            return
-        }
-
-        let existing = windows[index]
-        let newFrame = frameAttribute(of: element)
-        guard existing.frame != newFrame else { return }
-
-        windows[index] = AppWindow(
-            element: existing.element,
-            bundleIdentifier: existing.bundleIdentifier,
-            processIdentifier: existing.processIdentifier,
-            appDisplayName: existing.appDisplayName,
-            windowTitle: existing.windowTitle,
-            isMinimized: existing.isMinimized,
-            windowNumber: existing.windowNumber,
-            cgWindowID: existing.cgWindowID,
-            frame: newFrame
-        )
-    }
-
-    private func updateTitleOrSync(element: AXUIElement, pid: pid_t) {
-        let target = WindowID(element: element)
-        guard let index = windows.firstIndex(where: { $0.id == target }) else {
-            // Title-changed can fire for non-window elements (menu items,
-            // sheets); ignore unless we know the window.
-            return
-        }
-
-        let existing = windows[index]
-        let newTitle = stringAttribute(kAXTitleAttribute as CFString, of: element)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let resolvedTitle = newTitle.isEmpty ? existing.appDisplayName : newTitle
-        guard resolvedTitle != existing.windowTitle else { return }
-
-        windows[index] = AppWindow(
-            element: existing.element,
-            bundleIdentifier: existing.bundleIdentifier,
-            processIdentifier: existing.processIdentifier,
-            appDisplayName: existing.appDisplayName,
-            windowTitle: resolvedTitle,
-            isMinimized: existing.isMinimized,
-            windowNumber: existing.windowNumber,
-            cgWindowID: existing.cgWindowID,
-            frame: existing.frame
-        )
-    }
-
-    private func applyOrdered(_ snapshot: [AppWindow]) {
-        // Preserve insertion order: existing windows keep their slot and
-        // pick up the latest fields from the snapshot; newly-observed
-        // windows are appended in the order AX returned them.
-        var remaining = Set(snapshot.map(\.id))
-        var orderedExisting: [AppWindow] = []
-        for window in windows where remaining.contains(window.id) {
-            if let updated = snapshot.first(where: { $0.id == window.id }) {
-                orderedExisting.append(updated)
-            } else {
-                orderedExisting.append(window)
-            }
-            remaining.remove(window.id)
-        }
-        let newcomers = snapshot.filter { remaining.contains($0.id) }
-        let next = orderedExisting + newcomers
-        if next != windows {
-            windows = next
-        }
-    }
-
     // MARK: - AX attribute helpers
 
-    private func role(of element: AXUIElement) -> String? {
-        stringAttribute(kAXRoleAttribute as CFString, of: element)
+    /// Some apps answer "cannot complete" right away for attributes they don't
+    /// support, so only an error that took as long as the timeout counts.
+    private mutating func call(_ body: () -> AXError) -> AXError {
+        guard !timedOut else { return .cannotComplete }
+        let start = DispatchTime.now().uptimeNanoseconds
+        let error = body()
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / Double(NSEC_PER_SEC)
+        if error == .cannotComplete, elapsed >= Double(WindowRegistry.messagingTimeout) * 0.8 {
+            timedOut = true
+        }
+        return error
     }
 
-    private func stringAttribute(_ attribute: CFString, of element: AXUIElement) -> String? {
+    private mutating func systemWindowID(of element: AXUIElement) -> CGWindowID? {
+        var id: CGWindowID = 0
+        guard call({ _AXUIElementGetWindow(element, &id) }) == .success, id != 0 else { return nil }
+        return id
+    }
+
+    private mutating func elementAttribute(_ attribute: CFString, of element: AXUIElement) -> AXUIElement? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else {
+        guard call({ AXUIElementCopyAttributeValue(element, attribute, &value) }) == .success,
+              let value,
+              CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        return (value as! AXUIElement)
+    }
+
+    private mutating func stringAttribute(_ attribute: CFString, of element: AXUIElement) -> String? {
+        var value: CFTypeRef?
+        guard call({ AXUIElementCopyAttributeValue(element, attribute, &value) }) == .success else {
             return nil
         }
         return value as? String
     }
 
-    private func boolAttribute(_ attribute: CFString, of element: AXUIElement) -> Bool? {
+    private mutating func boolAttribute(_ attribute: CFString, of element: AXUIElement) -> Bool? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else {
+        guard call({ AXUIElementCopyAttributeValue(element, attribute, &value) }) == .success else {
             return nil
         }
         return (value as? NSNumber)?.boolValue
     }
 
-    private func intAttribute(_ attribute: CFString, of element: AXUIElement) -> Int? {
+    private mutating func intAttribute(_ attribute: CFString, of element: AXUIElement) -> Int? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else {
+        guard call({ AXUIElementCopyAttributeValue(element, attribute, &value) }) == .success else {
             return nil
         }
         return (value as? NSNumber)?.intValue
@@ -1132,16 +1286,13 @@ final class WindowRegistry: ObservableObject {
     ///
     /// Geometry comparison happens against `frame` (the AX-reported frame)
     /// so callers must pass the trimmed value, not the raw AX read.
-    private func cgWindowID(
+    private mutating func cgWindowID(
         of element: AXUIElement,
         processIdentifier: pid_t,
         title: String,
         frame: CGRect?
     ) -> CGWindowID? {
-        var id: CGWindowID = 0
-        if _AXUIElementGetWindow(element, &id) == .success, id != 0 {
-            return id
-        }
+        if let id = systemWindowID(of: element) { return id }
         return cgWindowIDByHeuristic(
             processIdentifier: processIdentifier,
             title: title,
@@ -1149,13 +1300,15 @@ final class WindowRegistry: ObservableObject {
         )
     }
 
-    private func cgWindowIDByHeuristic(
+    private mutating func cgWindowIDByHeuristic(
         processIdentifier: pid_t,
         title: String,
         frame: CGRect?
     ) -> CGWindowID? {
         let listOptions: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        let descriptions = CGWindowListCopyWindowInfo(listOptions, kCGNullWindowID) as? [[String: Any]] ?? []
+        let descriptions = serverWindows
+            ?? CGWindowListCopyWindowInfo(listOptions, kCGNullWindowID) as? [[String: Any]] ?? []
+        serverWindows = descriptions
         let appEntries = descriptions.filter { entry in
             (entry[kCGWindowOwnerPID as String] as? pid_t) == processIdentifier
         }
@@ -1205,7 +1358,7 @@ final class WindowRegistry: ObservableObject {
         return nil
     }
 
-    private func frameAttribute(of element: AXUIElement) -> CGRect? {
+    private mutating func frameAttribute(of element: AXUIElement) -> CGRect? {
         guard let position = pointAttribute(kAXPositionAttribute as CFString, of: element),
               let size = sizeAttribute(kAXSizeAttribute as CFString, of: element) else {
             return nil
@@ -1213,9 +1366,9 @@ final class WindowRegistry: ObservableObject {
         return CGRect(origin: position, size: size)
     }
 
-    private func pointAttribute(_ attribute: CFString, of element: AXUIElement) -> CGPoint? {
+    private mutating func pointAttribute(_ attribute: CFString, of element: AXUIElement) -> CGPoint? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success,
+        guard call({ AXUIElementCopyAttributeValue(element, attribute, &value) }) == .success,
               let value,
               CFGetTypeID(value) == AXValueGetTypeID() else {
             return nil
@@ -1229,9 +1382,9 @@ final class WindowRegistry: ObservableObject {
         return point
     }
 
-    private func sizeAttribute(_ attribute: CFString, of element: AXUIElement) -> CGSize? {
+    private mutating func sizeAttribute(_ attribute: CFString, of element: AXUIElement) -> CGSize? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success,
+        guard call({ AXUIElementCopyAttributeValue(element, attribute, &value) }) == .success,
               let value,
               CFGetTypeID(value) == AXValueGetTypeID() else {
             return nil
