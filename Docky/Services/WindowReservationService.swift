@@ -39,8 +39,6 @@ final class WindowReservationService {
     private let matchTolerance: CGFloat = 1
     private let edgeTolerance: CGFloat = 2
 
-    private enum DockSide { case top, bottom, left, right }
-
     private init() {}
 
     func start() {
@@ -94,12 +92,12 @@ final class WindowReservationService {
     private func scan(windows: [AppWindow]) {
         guard let mainWindow = NSApp.windows.compactMap({ $0 as? MainWindow }).first,
               let dockyScreen = mainWindow.screen,
-              let dockyFrame = mainWindow.currentReservationFrame,
+              let (dockyFrame, dockySide) = mainWindow.currentReservation,
               let primaryScreenHeight = NSScreen.screens.first?.frame.height
         else { return }
 
         let visibleFrame = dockyScreen.visibleFrame
-        guard let dockySide = side(of: dockyFrame, on: visibleFrame) else { return }
+        guard isFlush(dockyFrame, with: visibleFrame, on: dockySide) else { return }
 
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let now = Date()
@@ -185,24 +183,16 @@ final class WindowReservationService {
         return best?.screen
     }
 
-    /// Identifies which edge of the visible frame Docky is flush against.
-    /// Returns nil when Docky isn't anchored to any edge (corner-floating or
-    /// inset by more than the edge tolerance), in which case there's no clean
-    /// reservation strip to subtract.
-    private func side(of dock: CGRect, on visible: CGRect) -> DockSide? {
-        if abs(dock.minX - visible.minX) < edgeTolerance, dock.maxX < visible.maxX - edgeTolerance {
-            return .left
+    /// Whether the reserved strip starts at the edge other windows stop at.
+    /// When it doesn't (say, the macOS Dock is there too), there's no clean
+    /// strip to subtract.
+    private func isFlush(_ strip: CGRect, with visible: CGRect, on edge: DockEdge) -> Bool {
+        switch edge {
+        case .left: abs(strip.minX - visible.minX) < edgeTolerance
+        case .right: abs(strip.maxX - visible.maxX) < edgeTolerance
+        case .bottom: abs(strip.minY - visible.minY) < edgeTolerance
+        case .top: abs(strip.maxY - visible.maxY) < edgeTolerance
         }
-        if abs(dock.maxX - visible.maxX) < edgeTolerance, dock.minX > visible.minX + edgeTolerance {
-            return .right
-        }
-        if abs(dock.minY - visible.minY) < edgeTolerance, dock.maxY < visible.maxY - edgeTolerance {
-            return .bottom
-        }
-        if abs(dock.maxY - visible.maxY) < edgeTolerance, dock.minY > visible.minY + edgeTolerance {
-            return .top
-        }
-        return nil
     }
 
     /// Counts how many of `frame`'s edges sit flush against `visible`. macOS
@@ -221,7 +211,7 @@ final class WindowReservationService {
     /// Shrinks `frame` so it no longer overlaps Docky, by advancing the side
     /// of the frame that touches Docky's strip. Other edges are preserved so
     /// half/quarter tiles keep their cross-axis anchoring.
-    private func pushAway(_ frame: CGRect, from dock: CGRect, on side: DockSide) -> CGRect {
+    private func pushAway(_ frame: CGRect, from dock: CGRect, on side: DockEdge) -> CGRect {
         var result = frame
         switch side {
         case .left:

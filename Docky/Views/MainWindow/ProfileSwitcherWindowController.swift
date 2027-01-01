@@ -21,7 +21,6 @@ final class ProfileSwitcherWindowController: NSWindowController {
     private var alphaObservation: NSKeyValueObservation?
     private let preferences = DockyPreferences.shared
     private let profileService = ProfileService.shared
-    private let dockSettings = DockSettingsService.shared
     private let hostingController: NSHostingController<ProfileSwitcherButtonView>
     private let chromeGap: CGFloat = 8
     /// Whether we've called `mainWindow.beginInteraction()` without a
@@ -35,11 +34,10 @@ final class ProfileSwitcherWindowController: NSWindowController {
 
     init(mainWindow: MainWindow) {
         self.mainWindow = mainWindow
-        let position = preferences.windowPosition
-            .resolved(systemOrientation: dockSettings.orientation)
+        let position = mainWindow.position
         let rootView = ProfileSwitcherButtonView(
             dockPosition: position,
-            availableLength: Self.availableLength(for: position, mainFrame: mainWindow.frame),
+            availableLength: Self.availableLength(for: position, mainFrame: mainWindow.companionFrame),
             onActiveChange: { _ in }
         )
         let hosting = NSHostingController(rootView: rootView)
@@ -52,7 +50,7 @@ final class ProfileSwitcherWindowController: NSWindowController {
         // Wire the callback now that `self` exists.
         hosting.rootView = ProfileSwitcherButtonView(
             dockPosition: position,
-            availableLength: Self.availableLength(for: position, mainFrame: mainWindow.frame),
+            availableLength: Self.availableLength(for: position, mainFrame: mainWindow.companionFrame),
             onActiveChange: { [weak self] active in
                 self?.applySwitcherActive(active)
             }
@@ -148,11 +146,8 @@ final class ProfileSwitcherWindowController: NSWindowController {
     }
 
     private func observeMainWindow() {
-        let center = NotificationCenter.default
-        center.publisher(for: NSWindow.didMoveNotification, object: mainWindow)
-            .merge(with: center.publisher(for: NSWindow.didResizeNotification, object: mainWindow))
-            .merge(with: center.publisher(for: NSWindow.didChangeScreenNotification, object: mainWindow))
-            .receive(on: DispatchQueue.main)
+        MainWindow.geometryChanges
+            .filter { [weak self] in $0 === self?.mainWindow }
             .sink { [weak self] _ in
                 self?.updateRootViewAndFrame()
             }
@@ -177,9 +172,8 @@ final class ProfileSwitcherWindowController: NSWindowController {
 
     private func updateRootViewAndFrame() {
         guard let window, let mainWindow else { return }
-        let position = preferences.windowPosition
-            .resolved(systemOrientation: dockSettings.orientation)
-        let mainFrame = mainWindow.frame
+        let position = mainWindow.position
+        let mainFrame = mainWindow.companionFrame
         hostingController.rootView = ProfileSwitcherButtonView(
             dockPosition: position,
             availableLength: Self.availableLength(for: position, mainFrame: mainFrame),

@@ -61,7 +61,7 @@ struct AppFolderTileView: View {
     }
 
     private var position: ResolvedDockWindowPosition {
-        preferences.windowPosition.resolved(systemOrientation: dockSettings.orientation)
+        layout.position
     }
 
     private var groupedOpenedBackdropExtent: CGFloat {

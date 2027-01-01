@@ -93,12 +93,11 @@ final class StartMenuOverlayWindowController: NSWindowController {
             .sink { [weak self] _ in self?.updateFrameIfPresented() }
             .store(in: &cancellables)
 
-        let center = NotificationCenter.default
-        center.publisher(for: NSWindow.didMoveNotification, object: mainWindow)
-            .merge(with: center.publisher(for: NSWindow.didResizeNotification, object: mainWindow))
-            .merge(with: center.publisher(for: NSWindow.didChangeScreenNotification, object: mainWindow))
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.updateFrameIfPresented() }
+        MainWindow.geometryChanges
+            .filter { [weak self] in $0 === self?.mainWindow }
+            .sink { [weak self] _ in
+                self?.updateFrameIfPresented()
+            }
             .store(in: &cancellables)
     }
 
@@ -141,8 +140,6 @@ final class StartMenuOverlayWindowController: NSWindowController {
         guard let panel = window, let main = mainWindow,
               let screen = main.screen ?? NSScreen.main else { return }
         let visible = screen.visibleFrame
-        let position = DockyPreferences.shared.windowPosition
-            .resolved(systemOrientation: DockSettingsService.shared.orientation)
 
         // Anchor against the visible chrome rect when available; fall
         // back to the window frame for the brief startup window before
@@ -156,7 +153,7 @@ final class StartMenuOverlayWindowController: NSWindowController {
         // those two edges meet, then extends inward and along the axis.
         let size = panelSize
         let origin: CGPoint
-        switch position {
+        switch main.position {
         case .bottom:
             origin = CGPoint(x: anchor.minX, y: anchor.maxY + gap)
         case .top:

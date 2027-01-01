@@ -332,7 +332,6 @@ final class DockEditorOverlayWindowController: NSWindowController {
     private weak var mainWindow: MainWindow?
     private var cancellables: Set<AnyCancellable> = []
     private let overlayState = DockEditorOverlayState()
-    private let preferences = DockyPreferences.shared
 
     init(mainWindow: MainWindow) {
         self.mainWindow = mainWindow
@@ -368,10 +367,8 @@ final class DockEditorOverlayWindowController: NSWindowController {
     }
 
     private func observeMainWindow() {
-        NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: mainWindow)
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didResizeNotification, object: mainWindow))
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification, object: mainWindow))
-            .receive(on: DispatchQueue.main)
+        MainWindow.geometryChanges
+            .filter { [weak self] in $0 === self?.mainWindow }
             .sink { [weak self] _ in
                 self?.updateFrame()
             }
@@ -412,7 +409,8 @@ final class DockEditorOverlayWindowController: NSWindowController {
         }
 
         let screenFrame = mainWindow?.screen?.frame ?? NSScreen.main?.frame ?? .zero
-        let position = preferences.windowPosition.resolved(systemOrientation: DockSettingsService.shared.orientation)
+        let position = mainWindow?.position ?? .bottom
+        overlayState.position = position
         let overlayFrame = insetOverlayFrame(screenFrame: screenFrame, position: position)
 
         if let mainWindow {
@@ -440,7 +438,7 @@ final class DockEditorOverlayWindowController: NSWindowController {
         }
 
         var frame = screenFrame
-        let insetAmount = max(0, dockExtent(for: mainWindow.frame, position: position))
+        let insetAmount = max(0, mainWindow.depthFromScreenEdge)
 
         switch position {
         case .bottom:
@@ -458,18 +456,11 @@ final class DockEditorOverlayWindowController: NSWindowController {
         return frame
     }
 
-    private func dockExtent(for frame: CGRect, position: ResolvedDockWindowPosition) -> CGFloat {
-        switch position {
-        case .bottom, .top:
-            frame.height
-        case .left, .right:
-            frame.width
-        }
-    }
 }
 
 private final class DockEditorOverlayState: ObservableObject {
     @Published var dockFrame: CGRect = .zero
+    @Published var position: DockEdge = .bottom
     @Published var searchText = ""
     @Published var selectedCategory: DockEditorGalleryCategory = .all
     @Published var selectedItemID: String?
@@ -523,8 +514,6 @@ private final class DockEditorOverlayWindow: NSWindow {
 private struct DockEditorOverlayView: View {
     @ObservedObject var state: DockEditorOverlayState
     @ObservedObject private var editMode = DockEditModeService.shared
-    private let dockSettings = DockSettingsService.shared
-    @Bindable private var preferences = DockyPreferences.shared
 
     var body: some View {
         GeometryReader { proxy in
@@ -582,7 +571,7 @@ private struct DockEditorOverlayView: View {
     }
 
     private var position: ResolvedDockWindowPosition {
-        preferences.windowPosition.resolved(systemOrientation: dockSettings.orientation)
+        state.position
     }
 
     private var paletteInset: CGFloat {

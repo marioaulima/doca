@@ -27,9 +27,7 @@ struct MainWindowView: View {
         let chromeFrameSize = resolvedChromeFrameSize
         let chromeOffset = resolvedChromeAlongAxisOffset
         let dockEdge = dockEdgeAlignment
-        let isVertical = preferences.windowPosition
-            .resolved(systemOrientation: dockSettings.orientation)
-            .isVertical
+        let isVertical = layoutService.position.isVertical
 
         // The chrome is a background so it never sizes the layout. A chrome
         // grown past the dock (magnification on a dock that fills its
@@ -63,14 +61,8 @@ struct MainWindowView: View {
     }
 
     private var dockEdgeAlignment: Alignment {
-        switch preferences.windowPosition.resolved(systemOrientation: dockSettings.orientation) {
-        case .top: .top
-        case .bottom: .bottom
-        case .left: .leading
-        case .right: .trailing
-        }
+        layoutService.position.contentAlignment(layoutService.alignment)
     }
-
 
     @ViewBuilder
     private func chromeBackground() -> some View {
@@ -214,9 +206,7 @@ struct MainWindowView: View {
             return chromeSize
         }
 
-        let isVertical = preferences.windowPosition
-            .resolved(systemOrientation: dockSettings.orientation)
-            .isVertical
+        let isVertical = layoutService.position.isVertical
         if isVertical {
             return CGSize(width: chromeSize.width, height: chromeSize.height + chromeGrowth)
         }

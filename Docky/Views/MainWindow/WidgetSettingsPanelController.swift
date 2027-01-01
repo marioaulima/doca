@@ -194,9 +194,7 @@ final class WidgetSettingsPanelController: NSObject {
     }
 
     private var dockEdge: NSRectEdge {
-        let prefs = DockyPreferences.shared
-        let settings = DockSettingsService.shared
-        switch prefs.windowPosition.resolved(systemOrientation: settings.orientation) {
+        switch DockLayoutService.shared.position {
         case .top: return .minY
         case .bottom: return .maxY
         case .left: return .maxX

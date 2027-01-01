@@ -196,15 +196,29 @@ final class MainWindowContainerView: NSView {
         DockMagnificationService.shared.updatePointer(at: topLeft)
     }
 
+    /// Whether a click here lands on the dock's own background: on the
+    /// chrome's empty areas, a divider or a spacer, but not on a tile.
+    func isBackground(atWindowPoint pointInWindow: NSPoint) -> Bool {
+        let inHosting = contentView.convert(pointInWindow, from: nil)
+        let point = contentView.isFlipped
+            ? inHosting
+            : CGPoint(x: inHosting.x, y: contentView.bounds.height - inHosting.y)
+        let layout = DockLayoutService.shared
+        // While the dock is being edited, dividers and spacers are tiles the
+        // user can move and remove.
+        let handles = DockEditModeService.shared.isActive ? [] : layout.structuralTileIDs
+        return !layout.tileFrames.contains { id, frame in
+            !handles.contains(id) && frame.contains(point)
+        }
+    }
+
     /// Cross-axis bounds check against the resting chrome. We don't gate
     /// on the along-axis (proximity to dock edge in that direction is the
     /// whole point of the cosine falloff), only the cross-axis fringe.
     private func cursorIsAtChromeFringe(_ point: CGPoint, hostingSize: CGSize) -> Bool {
         let chromeSize = DockLayoutService.shared.chromeSize
         guard chromeSize.width > 0, chromeSize.height > 0 else { return true }
-        let position = DockyPreferences.shared.windowPosition
-            .resolved(systemOrientation: DockSettingsService.shared.orientation)
-        switch position {
+        switch DockLayoutService.shared.position {
         case .bottom:
             return point.y >= hostingSize.height - chromeSize.height
         case .top:
@@ -245,10 +259,13 @@ final class MainWindow: NSPanel {
     private let tileMutationAnimationDuration: TimeInterval = 0.18
     private let dockSettings = DockSettingsService.shared
     private let preferences = DockyPreferences.shared
+    private let doca = DocaPreferences.shared
     private let layout = DockLayoutService.shared
     private let tileStore = TileStore.shared
     private let editMode = DockEditModeService.shared
     private let minimumWidth: CGFloat = 120
+    /// How far from its edge a dock starts out the first time it floats.
+    private let defaultFloatingDistance: CGFloat = 64
     private var cancellables: Set<AnyCancellable> = []
     private var hideWorkItem: DispatchWorkItem?
     private var fullscreenRecheckWorkItem: DispatchWorkItem?
@@ -266,20 +283,37 @@ final class MainWindow: NSPanel {
     private var lastPointerScreenFrame: CGRect?
     private var isFullscreenActiveOnTargetScreen = false
     private var isMaximizedActiveOnTargetScreen = false
+    /// Gap between the dock's window and the display edge it hangs from.
+    private var edgeGap: CGFloat = 0
+    /// The visible part of a floating dock. Nil while it is docked.
+    private var floatingChromeFrame: CGRect?
+    private var isDraggingFloatingDock = false
+    /// Whether the hidden dock fades out instead of only sliding away: a
+    /// floating dock has no edge to slide past, and a docked one would slide
+    /// onto a neighboring display.
+    private var fadesWhenHidden = false
+    private var isParked = false
+    private var lastCompanionFrame: CGRect?
+
+    /// Posted when the visible part of a dock moves or changes size, which
+    /// can happen without its window changing.
+    static let chromeDidChangeNotification = Notification.Name("DocaDockChromeDidChange")
 
     private var fullscreenHidingActive: Bool {
         isFullscreenActiveOnTargetScreen && preferences.hidesDuringFullscreen
     }
 
+    /// A floating dock has no edge to hide behind, so only a fullscreen app
+    /// hides it.
     private var effectivelyAutohides: Bool {
-        preferences.autohidesWindow
-            || fullscreenHidingActive
-            || (isMaximizedActiveOnTargetScreen && preferences.maximizedWindowBehavior == .hideDocky)
+        (preferences.autohidesWindow && !doca.isFloating) || isContentOverlapActive
     }
 
     private var isContentOverlapActive: Bool {
         fullscreenHidingActive
-            || (isMaximizedActiveOnTargetScreen && preferences.maximizedWindowBehavior == .hideDocky)
+            || (isMaximizedActiveOnTargetScreen
+                && preferences.maximizedWindowBehavior == .hideDocky
+                && !doca.isFloating)
     }
 
     /// Window room added past the dock's resting frame along its axis, in
@@ -302,55 +336,107 @@ final class MainWindow: NSPanel {
         return f
     }
 
-    /// The frame Docky claims for content reservation, or nil when Docky is
-    /// hidden / off-screen / not currently rendering. Used by services that
-    /// keep other apps' windows out of Docky's way. Only the chrome's depth
-    /// counts, so the magnification headroom does not push windows away.
-    var currentReservationFrame: CGRect? {
-        guard visibilityState == .visible else { return nil }
+    /// The strip Docky claims for content reservation, or nil when Docky is
+    /// hidden / off-screen / not currently rendering, or floating. Used by
+    /// services that keep other apps' windows out of Docky's way. It runs
+    /// from the display edge to just past the chrome, so the magnification
+    /// headroom does not push windows away.
+    var currentReservation: (frame: CGRect, edge: DockEdge)? {
+        guard visibilityState == .visible, !doca.isFloating else { return nil }
         let frame = restFrame
-        guard let chrome = chromeScreenFrame() else { return frame }
+        let chrome = chromeScreenFrame() ?? frame
         // A window edge must not land on the chrome's border.
         let gap: CGFloat = 4
-        switch DockyPreferences.shared.windowPosition.resolved(systemOrientation: DockSettingsService.shared.orientation) {
+        let strip: CGRect
+        switch layout.position {
         case .bottom:
-            return CGRect(x: frame.minX, y: chrome.minY, width: frame.width, height: chrome.height.rounded(.up) + gap)
+            let minY = frame.minY - edgeGap
+            strip = CGRect(x: frame.minX, y: minY, width: frame.width, height: chrome.minY + chrome.height.rounded(.up) + gap - minY)
         case .top:
-            let depth = chrome.height.rounded(.up) + gap
-            return CGRect(x: frame.minX, y: chrome.maxY - depth, width: frame.width, height: depth)
+            // Up to where other windows stop, which is higher than the dock
+            // when the menu bar hides itself.
+            let maxY = screen?.visibleFrame.maxY ?? frame.maxY
+            let minY = chrome.maxY - chrome.height.rounded(.up) - gap
+            strip = CGRect(x: frame.minX, y: minY, width: frame.width, height: max(maxY, frame.maxY) - minY)
         case .left:
-            return CGRect(x: chrome.minX, y: frame.minY, width: chrome.width.rounded(.up) + gap, height: frame.height)
+            let minX = frame.minX - edgeGap
+            strip = CGRect(x: minX, y: frame.minY, width: chrome.minX + chrome.width.rounded(.up) + gap - minX, height: frame.height)
         case .right:
-            let depth = chrome.width.rounded(.up) + gap
-            return CGRect(x: chrome.maxX - depth, y: frame.minY, width: depth, height: frame.height)
+            let minX = chrome.maxX - chrome.width.rounded(.up) - gap
+            strip = CGRect(x: minX, y: frame.minY, width: frame.maxX + edgeGap - minX, height: frame.height)
+        }
+        return (strip, layout.position)
+    }
+
+    var position: DockEdge { layout.position }
+
+    /// Every dock whose window or visible part moved, resized or changed
+    /// display.
+    static var geometryChanges: AnyPublisher<MainWindow, Never> {
+        let center = NotificationCenter.default
+        return Publishers.MergeMany(
+            [
+                NSWindow.didMoveNotification,
+                NSWindow.didResizeNotification,
+                NSWindow.didChangeScreenNotification,
+                chromeDidChangeNotification
+            ].map { center.publisher(for: $0) }
+        )
+        .compactMap { $0.object as? MainWindow }
+        .receive(on: DispatchQueue.main)
+        .eraseToAnyPublisher()
+    }
+
+    /// Anchor for windows that sit beside the dock. As deep as the window, so
+    /// they clear magnified icons, and only as long as the dock itself when it
+    /// is not centered on its edge.
+    var companionFrame: CGRect {
+        guard layout.alignment != .center || doca.isFloating, let chrome = chromeScreenFrame() else {
+            return frame
+        }
+        return layout.position.isVertical
+            ? CGRect(x: frame.minX, y: chrome.minY, width: frame.width, height: chrome.height)
+            : CGRect(x: chrome.minX, y: frame.minY, width: chrome.width, height: frame.height)
+    }
+
+    /// How far the dock's window reaches into the display from its edge,
+    /// whether it is currently shown or hidden.
+    var depthFromScreenEdge: CGFloat {
+        let size = layout.position.isVertical ? frame.width : frame.height
+        guard doca.isFloating, let screenFrame = screen?.frame else { return size + edgeGap }
+        return switch layout.position {
+        case .bottom: frame.maxY - screenFrame.minY
+        case .top: screenFrame.maxY - frame.minY
+        case .left: frame.maxX - screenFrame.minX
+        case .right: screenFrame.maxX - frame.minX
         }
     }
 
     /// Screen-coordinate rect of the visible chrome (the dock pill itself,
     /// not the magnification headroom around it). Built from `chromeSize`
     /// rather than crossing the SwiftUI/AppKit coord boundary, since the
-    /// chrome is always centered along-axis within the window (in
-    /// full-axis mode it just happens to span edge-to-edge), and pinned
+    /// chrome follows the dock's alignment along-axis within the window (in
+    /// full-axis mode it just happens to span edge-to-edge), and is pinned
     /// to the inward cross-axis edge with magnification headroom on the
     /// other side. Overlays that need to align to chrome edges read this.
     func chromeScreenFrame() -> CGRect? {
-        let chromeSize = DockLayoutService.shared.chromeSize
+        if let floatingChromeFrame { return floatingChromeFrame }
+        let chromeSize = layout.chromeSize
         guard chromeSize.width > 0, chromeSize.height > 0 else { return nil }
-        let position = DockyPreferences.shared.windowPosition
-            .resolved(systemOrientation: DockSettingsService.shared.orientation)
-        let f = restFrame
-        let width = min(chromeSize.width, f.width)
-        let height = min(chromeSize.height, f.height)
-        switch position {
-        case .bottom:
-            return CGRect(x: f.midX - width / 2, y: f.minY, width: width, height: height)
-        case .top:
-            return CGRect(x: f.midX - width / 2, y: f.maxY - height, width: width, height: height)
-        case .left:
-            return CGRect(x: f.minX, y: f.midY - height / 2, width: width, height: height)
-        case .right:
-            return CGRect(x: f.maxX - width, y: f.midY - height / 2, width: width, height: height)
-        }
+        let bounds = restFrame
+        let size = CGSize(
+            width: min(chromeSize.width, bounds.width),
+            height: min(chromeSize.height, bounds.height)
+        )
+        let origin = DockPlacement.origin(
+            size: size,
+            screen: bounds,
+            visible: bounds,
+            edge: layout.position,
+            alignment: layout.alignment,
+            edgeDistance: 0
+        )
+        return CGRect(origin: origin, size: size)
     }
 
     override init(contentRect: NSRect, styleMask style: NSWindow.StyleMask, backing backingStoreType: NSWindow.BackingStoreType, defer flag: Bool) {
@@ -464,6 +550,10 @@ final class MainWindow: NSPanel {
             _ = preferences.effectiveWindowAxisSizing
             _ = preferences.windowPosition
             _ = preferences.windowDisplayTarget
+            _ = doca.dockAlignment
+            _ = doca.dockEdgeDistance
+            _ = doca.isFloating
+            _ = doca.floatingPositions
             _ = dockSettings.orientation
             _ = dockSettings.tileSize
             _ = dockSettings.largeSize
@@ -584,6 +674,7 @@ final class MainWindow: NSPanel {
     private func observeVisibilityInputs() {
         observeChanges { [weak self] in
             _ = DockyPreferences.shared.autohidesWindow
+            _ = DocaPreferences.shared.isFloating
             self?.applyEffectiveVisibility(animated: true)
         }
         .store(in: &cancellables)
@@ -671,6 +762,13 @@ final class MainWindow: NSPanel {
     }
 
     func pointerDidEnterWindow() {
+        // A faded-out dock still has its frame on a display, where the pointer
+        // can cross it. Only its edge brings it back.
+        if visibilityState == .hidden, fadesWhenHidden,
+           !revealTriggerZone.contains(NSEvent.mouseLocation) {
+            return
+        }
+
         isPointerInsideWindow = true
         hideWorkItem?.cancel()
 
@@ -714,11 +812,28 @@ final class MainWindow: NSPanel {
         guard effectivelyAutohides else { return }
 
         let location = NSEvent.mouseLocation
-        let containsPointer = frame.contains(location) || revealTriggerZone.contains(location)
+        let isOverDock = (visibilityState == .visible || !fadesWhenHidden) && frame.contains(location)
+        let containsPointer = isOverDock
+            || revealTriggerZone.contains(location)
+            || (visibilityState == .visible && edgeGapZone.contains(location))
         if containsPointer, !isPointerInsideWindow {
             pointerDidEnterWindow()
         } else if !containsPointer, isPointerInsideWindow {
             pointerDidExitWindow()
+        }
+    }
+
+    /// The space between a revealed dock and its display edge. The pointer
+    /// crosses it on the way from the edge to the dock, which must not count
+    /// as leaving.
+    private var edgeGapZone: CGRect {
+        guard edgeGap > 0, !doca.isFloating, let chrome = chromeScreenFrame() else { return .null }
+        let gap = edgeGap + 1
+        return switch layout.position {
+        case .bottom: CGRect(x: chrome.minX, y: chrome.minY - gap, width: chrome.width, height: gap)
+        case .top: CGRect(x: chrome.minX, y: chrome.maxY, width: chrome.width, height: gap)
+        case .left: CGRect(x: chrome.minX - gap, y: chrome.minY, width: gap, height: chrome.height)
+        case .right: CGRect(x: chrome.maxX, y: chrome.minY, width: gap, height: chrome.height)
         }
     }
 
@@ -794,6 +909,9 @@ final class MainWindow: NSPanel {
     }
 
     private func applyCurrentFrame(animated: Bool, duration: TimeInterval?) {
+        // The pointer owns the frame during a drag; it is applied at the end.
+        guard !isDraggingFloatingDock else { return }
+
         let resolvedScreen = targetScreen() ?? screen ?? NSScreen.main
         let screenBounds = resolvedScreen?.frame ?? .zero
         lastPointerScreenFrame = screenBounds
@@ -805,7 +923,7 @@ final class MainWindow: NSPanel {
         // and the system Dock without any per-edge offset math.
         // Horizontal positions stay anchored to `screen.frame` so a
         // top dock keeps anchoring to the top edge, etc.
-        let visibleBounds = resolvedScreen?.visibleFrame ?? screenBounds
+        let usableBounds = resolvedScreen?.dockUsableFrame ?? screenBounds
         // Window-frame math needs the *total* horizontal and vertical
         // padding the chrome view leaves around itself inside the panel.
         // Per-edge insets live in `DockyPreferences`; full-axis mode
@@ -816,7 +934,13 @@ final class MainWindow: NSPanel {
             : preferences.effectiveWindowContentInsetLeading + preferences.effectiveWindowContentInsetTrailing
         let verticalContentPadding: CGFloat = fullAxis ? 0
             : preferences.effectiveWindowContentInsetTop + preferences.effectiveWindowContentInsetBottom
+        let isFloating = doca.isFloating
         let position = preferences.windowPosition.resolved(systemOrientation: dockSettings.orientation)
+        // A centered side dock keeps the system's own idea of the free area.
+        // Anything that can reach the top has to clear a hidden menu bar too.
+        let visibleBounds = isFloating || position == .top || doca.dockAlignment != .center
+            ? usableBounds
+            : resolvedScreen?.visibleFrame ?? screenBounds
         let baseTileSize = dockSettings.displayTileSize
         let baseTileHeight = baseTileSize + preferences.effectiveTileVerticalPadding * 2
         let externalAppDropPreview: AppTile? = {
@@ -850,11 +974,22 @@ final class MainWindow: NSPanel {
             position: position
         )
         let alongAxisContentPadding = position.isVertical ? verticalContentPadding : horizontalContentPadding
-        let layoutBounds = position.isVertical ? visibleBounds : screenBounds
-        let unreservedAvailableAxisLength = max(
+        let layoutBounds = position.isVertical || isFloating ? visibleBounds : screenBounds
+        let fullAvailableAxisLength = max(
             0,
             axisLength(of: layoutBounds.size, position: position) - alongAxisContentPadding
         )
+        let edgeDistance = isFloating ? 0 : CGFloat(doca.dockEdgeDistance)
+        // A dock that fills its edge has nothing left to align.
+        let alignment: DockAlignment = isFloating
+            || fullAxis
+            || axisLength(of: naturalContentSize, position: position) > fullAvailableAxisLength - edgeDistance
+            ? .center
+            : doca.dockAlignment
+        // An aligned dock keeps its distance from the corner as well.
+        let unreservedAvailableAxisLength = alignment == .center
+            ? fullAvailableAxisLength
+            : fullAvailableAxisLength - edgeDistance
         let contentAvailableAxisLength = max(
             0,
             unreservedAvailableAxisLength
@@ -943,16 +1078,51 @@ final class MainWindow: NSPanel {
             verticalContentPadding: verticalContentPadding,
             position: position
         )
-        let size = CGSize(width: width, height: height)
-        let origin = frameOrigin(
-            in: layoutBounds,
-            size: size,
-            position: position,
-            visibilityState: visibilityState
-        )
+        if isFloating {
+            applyFloatingFrame(
+                chromeSize: layout.chromeSize,
+                magnificationHeadroom: magnificationHeadroom,
+                preferredEdge: position,
+                screen: resolvedScreen,
+                usableBounds: usableBounds
+            )
+            return
+        }
+        floatingChromeFrame = nil
 
-        let restFrame = CGRect(origin: origin, size: size)
-        revealTriggerZone = makeRevealTriggerZone(in: layoutBounds, frame: restFrame, position: position)
+        let size = CGSize(width: width, height: height)
+        let shownOrigin = DockPlacement.origin(
+            size: size,
+            screen: screenBounds,
+            visible: visibleBounds,
+            edge: position,
+            alignment: alignment,
+            edgeDistance: edgeDistance
+        )
+        edgeGap = edgeDistance + (position == .top ? screenBounds.maxY - visibleBounds.maxY : 0)
+        let hiddenOrigin = DockPlacement.hiddenOrigin(
+            shown: shownOrigin,
+            size: size,
+            screen: screenBounds,
+            edge: position
+        )
+        fadesWhenHidden = NSScreen.screens.contains {
+            $0 != resolvedScreen && $0.frame.intersects(CGRect(origin: hiddenOrigin, size: size))
+        }
+
+        let restFrame = CGRect(origin: visibilityState == .hidden ? hiddenOrigin : shownOrigin, size: size)
+        revealTriggerZone = DockPlacement.revealZone(
+            edge: position,
+            screen: screenBounds,
+            dock: restFrame,
+            thickness: revealTriggerThickness
+        )
+        let growth: MagnificationGrowth = switch alignment {
+        case .start: .fromLeading
+        case .center: .centered
+        case .end: .fromTrailing
+        }
+        layout.setArrangement(position: position, alignment: alignment, magnificationGrowth: growth)
 
         // The window can stop short of the screen edge along the dock's
         // axis: a vertical window is only as long as the dock, and a
@@ -969,6 +1139,103 @@ final class MainWindow: NSPanel {
         } else {
             frame = CGRect(x: layoutBounds.minX, y: restFrame.minY, width: layoutBounds.width, height: restFrame.height)
         }
+        applyFrame(frame, rest: restFrame, position: position, animated: animated, duration: duration)
+    }
+
+    /// Lays out a dock that is not attached to an edge. Its window hugs the
+    /// dock instead of spanning the display, with room on the sides and on
+    /// the inward edge for magnified icons.
+    private func applyFloatingFrame(
+        chromeSize: CGSize,
+        magnificationHeadroom: CGFloat,
+        preferredEdge: DockEdge,
+        screen: NSScreen?,
+        usableBounds: CGRect
+    ) {
+        let screenBounds = screen?.frame ?? usableBounds
+        let savedCenter = screen?.displayUUID
+            .flatMap { doca.floatingPositions[$0] }
+            .map { DockPlacement.absolute($0, in: screenBounds) }
+        let wantedOrigin = savedCenter.map {
+            CGPoint(x: $0.x - chromeSize.width / 2, y: $0.y - chromeSize.height / 2)
+        } ?? DockPlacement.origin(
+            size: chromeSize,
+            screen: usableBounds,
+            visible: usableBounds,
+            edge: preferredEdge,
+            alignment: .center,
+            edgeDistance: defaultFloatingDistance
+        )
+        let chrome = CGRect(
+            origin: DockPlacement.clamp(wantedOrigin, size: chromeSize, to: usableBounds),
+            size: chromeSize
+        )
+        let position = DockPlacement.growthEdge(
+            center: CGPoint(x: chrome.midX, y: chrome.midY),
+            isVertical: preferredEdge.isVertical,
+            in: usableBounds
+        )
+        // The influence radius is 2.5 tiles, so the icons of a magnified dock
+        // add up to about 2.5 times what the largest one gains.
+        let maximumGrowth = magnificationHeadroom * 2.6
+        layout.setArrangement(
+            position: position,
+            alignment: .center,
+            magnificationGrowth: .floating(
+                leadingRoom: position.isVertical ? usableBounds.maxY - chrome.maxY : chrome.minX - usableBounds.minX,
+                trailingRoom: position.isVertical ? chrome.minY - usableBounds.minY : usableBounds.maxX - chrome.maxX,
+                maximumGrowth: maximumGrowth
+            )
+        )
+
+        let fullAxis = preferences.effectiveWindowAxisSizing == .fullAxis
+        var rest = chrome
+        if !fullAxis {
+            rest.origin.x -= preferences.effectiveWindowContentInsetLeading
+            rest.origin.y -= preferences.effectiveWindowContentInsetBottom
+            rest.size.width += preferences.effectiveWindowContentInsetLeading + preferences.effectiveWindowContentInsetTrailing
+            rest.size.height += preferences.effectiveWindowContentInsetTop + preferences.effectiveWindowContentInsetBottom
+        }
+        switch position {
+        case .bottom: rest.size.height += magnificationHeadroom
+        case .top:
+            rest.origin.y -= magnificationHeadroom
+            rest.size.height += magnificationHeadroom
+        case .left: rest.size.width += magnificationHeadroom
+        case .right:
+            rest.origin.x -= magnificationHeadroom
+            rest.size.width += magnificationHeadroom
+        }
+
+        edgeGap = 0
+        fadesWhenHidden = true
+        floatingChromeFrame = chrome
+        revealTriggerZone = DockPlacement.revealZone(
+            edge: position,
+            screen: screenBounds,
+            dock: chrome,
+            thickness: revealTriggerThickness
+        )
+        // Not animated: the dock grows around its center, and the tiles
+        // animate themselves into the new length.
+        applyFrame(
+            position.isVertical ? rest.insetBy(dx: 0, dy: -maximumGrowth) : rest.insetBy(dx: -maximumGrowth, dy: 0),
+            rest: rest,
+            position: position,
+            animated: false,
+            duration: nil
+        )
+    }
+
+    /// Applies a window frame that may be longer than the dock. The dock view
+    /// pads itself by the difference to stay at `restFrame`.
+    private func applyFrame(
+        _ frame: CGRect,
+        rest restFrame: CGRect,
+        position: DockEdge,
+        animated: Bool,
+        duration: TimeInterval?
+    ) {
         // Top-left origin, like the SwiftUI view that applies them.
         restFrameInsets = position.isVertical
             ? (
@@ -981,19 +1248,37 @@ final class MainWindow: NSPanel {
                 trailing: max(0, frame.maxX - restFrame.maxX),
                 isVertical: false
             )
-        DockLayoutService.shared.setAlongAxisInsets(
+        layout.setAlongAxisInsets(
             leading: restFrameInsets.leading,
             trailing: restFrameInsets.trailing
         )
         applyFrame(frame, animated: animated, duration: duration)
+        notifyIfCompanionFrameChanged()
+    }
+
+    private func notifyIfCompanionFrameChanged() {
+        let companionFrame = self.companionFrame
+        guard companionFrame != lastCompanionFrame else { return }
+        lastCompanionFrame = companionFrame
+        NotificationCenter.default.post(name: Self.chromeDidChangeNotification, object: self)
     }
 
     private func applyFrame(_ frame: CGRect, animated: Bool, duration: TimeInterval?) {
-        let shouldAnimate = animated && hasResolvedInitialFrame
+        let isFadedOut = visibilityState == .hidden && fadesWhenHidden
+        let targetAlpha: CGFloat = isFadedOut ? 0 : 1
 
-        guard shouldAnimate else {
+        // Coming back from the parking spot: fade in at the final place
+        // instead of sliding across the displays.
+        if isParked, !isFadedOut {
+            isParked = false
             setFrame(frame, display: true, animate: false)
-            revealAfterInitialFrameIfNeeded()
+        }
+
+        guard animated, hasResolvedInitialFrame, !isParked else {
+            setFrame(frame, display: true, animate: false)
+            hasResolvedInitialFrame = true
+            if alphaValue != targetAlpha { alphaValue = targetAlpha }
+            if isFadedOut { park() }
             return
         }
 
@@ -1001,13 +1286,102 @@ final class MainWindow: NSPanel {
             context.duration = duration ?? autohideAnimationDuration
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             animator().setFrame(frame, display: true)
+            if alphaValue != targetAlpha { animator().alphaValue = targetAlpha }
+        } completionHandler: { [weak self] in
+            guard let self, self.visibilityState == .hidden, self.fadesWhenHidden else { return }
+            self.park()
         }
     }
 
-    private func revealAfterInitialFrameIfNeeded() {
-        guard !hasResolvedInitialFrame else { return }
-        hasResolvedInitialFrame = true
-        alphaValue = 1
+    /// Moves a faded-out dock past every display. Left where it is, the
+    /// invisible window could still take clicks meant for what is under it.
+    private func park() {
+        isParked = true
+        let leftEdge = NSScreen.screens.map(\.frame.minX).min() ?? 0
+        setFrameOrigin(CGPoint(x: leftEdge - frame.width - 100, y: frame.minY))
+    }
+
+    // MARK: Floating drag
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, canDragFloatingDock(with: event) {
+            trackFloatingDrag(from: event)
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    private func canDragFloatingDock(with event: NSEvent) -> Bool {
+        guard doca.isFloating,
+              !doca.isFloatingPositionLocked,
+              visibilityState == .visible,
+              // Control-click opens the context menu.
+              !event.modifierFlags.contains(.control),
+              let chrome = floatingChromeFrame,
+              chrome.contains(convertPoint(toScreen: event.locationInWindow)) else {
+            return false
+        }
+        return (contentView as? MainWindowContainerView)?.isBackground(atWindowPoint: event.locationInWindow) == true
+    }
+
+    /// Follows the pointer until the button is released. `performDrag` would
+    /// do this too, but it works on the window, which is larger than the dock,
+    /// and lets the dock leave the display.
+    private func trackFloatingDrag(from mouseDown: NSEvent) {
+        guard let startFrame = floatingChromeFrame else { return }
+        let startPointer = NSEvent.mouseLocation
+        var display = targetScreen()
+        var mouseUp: NSEvent?
+
+        beginInteraction()
+        while let event = nextEvent(
+            matching: [.leftMouseDragged, .leftMouseUp],
+            until: .distantFuture,
+            inMode: .eventTracking,
+            dequeue: true
+        ) {
+            if event.type == .leftMouseUp {
+                mouseUp = event
+                break
+            }
+            let pointer = NSEvent.mouseLocation
+            let offset = CGPoint(x: pointer.x - startPointer.x, y: pointer.y - startPointer.y)
+            if !isDraggingFloatingDock {
+                guard hypot(offset.x, offset.y) >= 3 else { continue }
+                isDraggingFloatingDock = true
+                DockMagnificationService.shared.clearPointer()
+            }
+
+            display = targetScreen()
+            guard let bounds = display?.dockUsableFrame, let chrome = floatingChromeFrame else { continue }
+            let origin = DockPlacement.clamp(
+                CGPoint(x: startFrame.minX + offset.x, y: startFrame.minY + offset.y),
+                size: chrome.size,
+                to: bounds
+            )
+            setFrameOrigin(CGPoint(
+                x: frame.minX + origin.x - chrome.minX,
+                y: frame.minY + origin.y - chrome.minY
+            ))
+            floatingChromeFrame = CGRect(origin: origin, size: chrome.size)
+            notifyIfCompanionFrameChanged()
+        }
+        endInteraction()
+
+        guard isDraggingFloatingDock else {
+            // It was a click after all.
+            super.sendEvent(mouseDown)
+            if let mouseUp { super.sendEvent(mouseUp) }
+            return
+        }
+        isDraggingFloatingDock = false
+        if let display, let uuid = display.displayUUID, let chrome = floatingChromeFrame {
+            doca.floatingPositions[uuid] = DockPlacement.relative(
+                CGPoint(x: chrome.midX, y: chrome.midY),
+                to: display.frame
+            )
+        }
+        applyCurrentFrame(animated: false)
     }
 
     private var autohideAnimationDuration: TimeInterval {
@@ -1098,64 +1472,12 @@ final class MainWindow: NSPanel {
         return CGSize(width: displayedAxisLength, height: contentSize.height)
     }
 
-    private func frameOrigin(
-        in screenBounds: CGRect,
-        size: CGSize,
-        position: ResolvedDockWindowPosition,
-        visibilityState: VisibilityState
-    ) -> CGPoint {
-        let hidden = visibilityState == .hidden
-
-        switch position {
-        case .top:
-            return CGPoint(
-                x: screenBounds.minX + (screenBounds.width - size.width) / 2,
-                y: hidden ? screenBounds.maxY : screenBounds.maxY - size.height
-            )
-        case .left:
-            return CGPoint(
-                x: hidden ? screenBounds.minX - size.width : screenBounds.minX,
-                y: screenBounds.minY + (screenBounds.height - size.height) / 2
-            )
-        case .right:
-            return CGPoint(
-                x: hidden ? screenBounds.maxX : screenBounds.maxX - size.width,
-                y: screenBounds.minY + (screenBounds.height - size.height) / 2
-            )
-        case .bottom:
-            return CGPoint(
-                x: screenBounds.minX + (screenBounds.width - size.width) / 2,
-                y: hidden ? screenBounds.minY - size.height : screenBounds.minY
-            )
-        }
-    }
-
-    private func makeRevealTriggerZone(
-        in screenBounds: CGRect,
-        frame: CGRect,
-        position: ResolvedDockWindowPosition
-    ) -> CGRect {
-        let thickness = revealTriggerThickness
-
-        switch position {
-        case .top:
-            return CGRect(x: frame.minX, y: screenBounds.maxY - thickness, width: frame.width, height: thickness)
-        case .bottom:
-            return CGRect(x: frame.minX, y: screenBounds.minY, width: frame.width, height: thickness)
-        case .left:
-            return CGRect(x: screenBounds.minX, y: frame.minY, width: thickness, height: frame.height)
-        case .right:
-            return CGRect(x: screenBounds.maxX - thickness, y: frame.minY, width: thickness, height: frame.height)
-        }
-    }
-
     private func targetScreen() -> NSScreen? {
         switch preferences.windowDisplayTarget {
         case .primaryDisplay:
             return NSScreen.screens.first ?? NSScreen.main
         case .displayContainingPointer:
-            let mouseLocation = NSEvent.mouseLocation
-            return NSScreen.screens.first { $0.frame.contains(mouseLocation) }
+            return NSScreen.containing(NSEvent.mouseLocation)
                 ?? screen
                 ?? NSScreen.main
                 ?? NSScreen.screens.first
@@ -1203,7 +1525,7 @@ final class MainWindow: NSPanel {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let frame = screen.frame
         let visibleFrame = screen.visibleFrame
-        let dockSide = preferences.windowPosition.resolved(systemOrientation: dockSettings.orientation)
+        let dockSide = layout.position
         var fullscreenCandidate = false
         var foundMaximized = false
         var fullscreenCandidatePIDs = Set<pid_t>()

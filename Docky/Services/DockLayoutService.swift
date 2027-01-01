@@ -27,7 +27,36 @@ final class DockLayoutService: ObservableObject {
     @Published private(set) var alongAxisLeadingInset: CGFloat = 0
     @Published private(set) var alongAxisTrailingInset: CGFloat = 0
 
-    private init() {}
+    /// The edge this dock hangs from. Magnified icons, popovers and tooltips
+    /// open away from it. On a floating dock this is the nearest edge, not the
+    /// one chosen in Settings.
+    @Published private(set) var position: ResolvedDockWindowPosition
+    /// Where the tiles sit along the dock's axis. `.center` while the dock
+    /// fills its edge, when there is nothing left to align.
+    @Published private(set) var alignment: DockAlignment = .center
+    @Published private(set) var magnificationGrowth: MagnificationGrowth = .centered
+
+    /// Tile frames in the dock view's coordinates, for AppKit-side hit tests.
+    /// Not published: the tile canvas writes it after every layout.
+    var tileFrames: [String: CGRect] = [:]
+    /// Dividers and spacers. Outside edit mode they do nothing when clicked,
+    /// so a floating dock can be dragged by them.
+    var structuralTileIDs: Set<String> = []
+
+    private init() {
+        position = DockyPreferences.shared.windowPosition
+            .resolved(systemOrientation: DockSettingsService.shared.orientation)
+    }
+
+    func setArrangement(
+        position: ResolvedDockWindowPosition,
+        alignment: DockAlignment,
+        magnificationGrowth: MagnificationGrowth
+    ) {
+        if self.position != position { self.position = position }
+        if self.alignment != alignment { self.alignment = alignment }
+        if self.magnificationGrowth != magnificationGrowth { self.magnificationGrowth = magnificationGrowth }
+    }
 
     func setAlongAxisInsets(leading: CGFloat, trailing: CGFloat) {
         if abs(alongAxisLeadingInset - leading) > 0.0001 {

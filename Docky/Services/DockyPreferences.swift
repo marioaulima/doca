@@ -411,6 +411,7 @@ enum DockWindowPosition: String, CaseIterable, Identifiable {
     case left
     case right
     case bottom
+    case top
 
     var id: String { rawValue }
 
@@ -420,6 +421,7 @@ enum DockWindowPosition: String, CaseIterable, Identifiable {
         case .left: String(localized: "Left")
         case .right: String(localized: "Right")
         case .bottom: String(localized: "Bottom")
+        case .top: String(localized: "Top")
         }
     }
 
@@ -437,6 +439,8 @@ enum DockWindowPosition: String, CaseIterable, Identifiable {
             .right
         case .bottom:
             .bottom
+        case .top:
+            .top
         }
     }
 }
@@ -571,21 +575,8 @@ enum DockClipShape: String, CaseIterable, Identifiable {
     }
 }
 
-enum ResolvedDockWindowPosition {
-    case top
-    case left
-    case right
-    case bottom
-
-    var isVertical: Bool {
-        switch self {
-        case .left, .right:
-            true
-        case .top, .bottom:
-            false
-        }
-    }
-}
+/// Doca keeps the type with its other placement geometry (`DockPlacement`).
+typealias ResolvedDockWindowPosition = DockEdge
 
 /// Behavior when an app tile is clicked while that app is already frontmost
 /// with at least one visible (non-minimized) window. Default `.none` keeps the
@@ -4428,7 +4419,8 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
 
         let orientation: DockSettingsService.Orientation
         switch windowPosition {
-        case .system:
+        case .system, .top:
+            // The macOS Dock has no top orientation, so it stays where it is.
             return
         case .left:
             orientation = .left
