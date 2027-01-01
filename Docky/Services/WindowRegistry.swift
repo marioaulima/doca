@@ -218,6 +218,8 @@ final class WindowRegistry: ObservableObject {
         attributes: .concurrent
     )
 
+    /// One per app, so it gets requests in the order they were made.
+    private var requestQueues: [pid_t: DispatchQueue] = [:]
     private var readSchedules: [pid_t: WindowReadSchedule] = [:]
     /// What the next read of each app has to find out.
     private var pendingReads: [pid_t: WindowReadRequest] = [:]
@@ -333,7 +335,7 @@ final class WindowRegistry: ObservableObject {
     private func focusBusyApp(_ window: AppWindow) -> Bool {
         let isMinimized = window.isMinimized
         sendInBackground(to: window) { element in
-            (!isMinimized || Self.setMinimized(false, element)) && Self.raise(element)
+            (!isMinimized || Self.setMinimized(false, element)) && Self.raise(element) ? .done : .notDone
         }
 
         let runningApp = NSRunningApplication(processIdentifier: window.processIdentifier)
@@ -366,7 +368,7 @@ final class WindowRegistry: ObservableObject {
             return false
         }
 
-        return act(on: window) { Self.setMinimized(true, $0, $1) }
+        return act(on: window) { Self.setMinimized(true, $0, $1) ? .done : .notDone }
     }
 
     @discardableResult
@@ -390,11 +392,14 @@ final class WindowRegistry: ObservableObject {
         }
 
         guard case .ready(let element) = reach(window) else { return false }
-        return Self.press(kAXZoomButtonAttribute as CFString, of: element, asking(window.processIdentifier))
+        return Self.press(kAXZoomButtonAttribute as CFString, of: element, asking(window.processIdentifier)) == .done
     }
 
     /// Resize-and-move via AX. No permission alert: callers (background
     /// services) want a silent failure when permission is missing.
+    ///
+    /// Also true when the app got stuck on the way and does the rest when it
+    /// wakes up.
     @discardableResult
     func resize(_ window: AppWindow, to frame: CGRect) -> Bool {
         guard PermissionsService.shared.accessibility == .granted else { return false }
@@ -407,30 +412,42 @@ final class WindowRegistry: ObservableObject {
 
         let pid = window.processIdentifier
         guard case .ready(let element) = reach(window) else { return false }
-        // Enhanced UI animates AX frame changes. A following position write
-        // can then see the old, full-width frame and get clamped to its edge.
-        // Disable it only for this transaction and restore the app's setting,
-        // also when disabling times out, because that can still arrive later.
-        var enhancedUIValue: CFTypeRef?
-        let restoresEnhancedUI = ask(pid) {
-            AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), axEnhancedUIAttribute, &enhancedUIValue)
-        } == .success && (enhancedUIValue as? Bool) == true
-        if restoresEnhancedUI { _ = Self.setEnhancedUI(false, pid: pid, asking(pid)) }
-        defer {
-            if restoresEnhancedUI, !Self.setEnhancedUI(true, pid: pid, asking(pid)) {
-                Self.logger.error("Failed to restore AXEnhancedUserInterface for pid \(pid, privacy: .public), trying again in the background")
-                sendInBackground(to: window) { _ in Self.setEnhancedUI(true, pid: pid) }
-            }
-        }
-
         // Shrink before moving so a maximized window can fit at its new origin.
         // Moving first can be clamped to the screen edge, leaving the gap on
         // the opposite side after the size change. Reapply the size afterward
         // because the source screen can constrain a cross-display expansion.
-        _ = ask(pid) { AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, sizeValue) }
-        let posResult = ask(pid) { AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, positionValue) }
-        let sizeResult = ask(pid) { AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, sizeValue) }
-        return posResult == .success && sizeResult == .success
+        var steps = [
+            AttributeChange(element: element, attribute: kAXSizeAttribute as CFString, value: sizeValue),
+            AttributeChange(element: element, attribute: kAXPositionAttribute as CFString, value: positionValue),
+            AttributeChange(element: element, attribute: kAXSizeAttribute as CFString, value: sizeValue),
+        ]
+        // Enhanced UI animates AX frame changes. A following position write
+        // can then see the old, full-width frame and get clamped to its edge.
+        // Disable it only for this transaction and restore the app's setting.
+        let application = AXUIElementCreateApplication(pid)
+        var enhancedUIValue: CFTypeRef?
+        if ask(pid, { AXUIElementCopyAttributeValue(application, axEnhancedUIAttribute, &enhancedUIValue) }) == .success,
+           (enhancedUIValue as? Bool) == true {
+            steps.insert(AttributeChange(element: application, attribute: axEnhancedUIAttribute, value: kCFBooleanFalse), at: 0)
+            steps.append(AttributeChange(element: application, attribute: axEnhancedUIAttribute, value: kCFBooleanTrue))
+        }
+
+        var isDone = true
+        let rest = AppRequests.sendInOrder(steps, isStuck: { isStuck(pid) }) { step in
+            let error = ask(pid, step.send)
+            guard error != .success else { return }
+            if step.attribute == axEnhancedUIAttribute {
+                Self.logger.error("Failed to change AXEnhancedUserInterface for pid \(pid, privacy: .public): AXError \(error.rawValue, privacy: .public)")
+            } else {
+                isDone = false
+            }
+        }
+        if !rest.isEmpty {
+            sendInBackground(to: window) { _ in
+                rest.map { $0.send() }.allSatisfy { $0 == .success } ? .done : .notDone
+            }
+        }
+        return isDone || isStuck(pid)
     }
 
     private enum Reachability {
@@ -504,12 +521,12 @@ final class WindowRegistry: ObservableObject {
     /// answering. True only when it worked right away.
     private func act(
         on window: AppWindow,
-        _ action: @escaping @Sendable (AXUIElement, Caller) -> Bool
+        _ action: @escaping @Sendable (AXUIElement, Caller) -> AppRequests.Outcome
     ) -> Bool {
         switch reach(window) {
         case .ready(let element):
-            if action(element, asking(window.processIdentifier)) { return true }
-            guard isStuck(window.processIdentifier) else { return false }
+            let outcome = action(element, asking(window.processIdentifier))
+            guard outcome == .notDone, isStuck(window.processIdentifier) else { return outcome == .done }
         case .busy:
             break
         case .gone:
@@ -519,14 +536,18 @@ final class WindowRegistry: ObservableObject {
         return false
     }
 
-    /// For an app that isn't answering: keeps trying for about a second in the
-    /// background. `action` may run again after a try that did go through.
-    private func sendInBackground(to window: AppWindow, _ action: @escaping @Sendable (AXUIElement) -> Bool) {
+    /// For an app that isn't answering: tries a few times in the background,
+    /// which takes a few seconds at most.
+    private func sendInBackground(
+        to window: AppWindow,
+        _ action: @escaping @Sendable (AXUIElement) -> AppRequests.Outcome
+    ) {
         let id = window.id
-        Self.accessibilityQueue.async {
-            for _ in 0..<4 {
-                if action(id.element) { return }
-            }
+        let queue = requestQueues[window.processIdentifier]
+            ?? DispatchQueue(label: "Doca.WindowRegistry.requests", target: Self.accessibilityQueue)
+        requestQueues[window.processIdentifier] = queue
+        queue.async {
+            AppRequests.keepTrying(4) { action(id.element) }
         }
     }
 
@@ -544,33 +565,47 @@ final class WindowRegistry: ObservableObject {
         } == .success
     }
 
-    nonisolated private static func setEnhancedUI(_ enabled: Bool, pid: pid_t, _ ask: Caller = { $0() }) -> Bool {
-        ask {
-            AXUIElementSetAttributeValue(
-                AXUIElementCreateApplication(pid),
-                axEnhancedUIAttribute,
-                enabled ? kCFBooleanTrue : kCFBooleanFalse
-            )
-        } == .success
-    }
-
     nonisolated private static func raise(_ element: AXUIElement, _ ask: Caller = { $0() }) -> Bool {
         ask { AXUIElementPerformAction(element, kAXRaiseAction as CFString) } == .success
     }
 
-    nonisolated private static func close(_ element: AXUIElement, _ ask: Caller) -> Bool {
-        if ask({ AXUIElementPerformAction(element, axCloseAction) }) == .success { return true }
+    nonisolated private static func close(_ element: AXUIElement, _ ask: Caller) -> AppRequests.Outcome {
+        // Few windows have this action. Without checking, silence could mean a
+        // refusal that is still to come or a window that is already closing.
+        var actions: CFArray?
+        if ask({ AXUIElementCopyActionNames(element, &actions) }) == .success,
+           (actions as? [String])?.contains(axCloseAction as String) == true {
+            let outcome = perform(axCloseAction, on: element, ask)
+            guard outcome == .notDone else { return outcome }
+        }
         return press(kAXCloseButtonAttribute as CFString, of: element, ask)
     }
 
-    nonisolated private static func press(_ button: CFString, of windowElement: AXUIElement, _ ask: Caller) -> Bool {
+    nonisolated private static func press(
+        _ button: CFString,
+        of windowElement: AXUIElement,
+        _ ask: Caller
+    ) -> AppRequests.Outcome {
         var value: CFTypeRef?
         guard ask({ AXUIElementCopyAttributeValue(windowElement, button, &value) }) == .success,
               let value,
               CFGetTypeID(value) == AXUIElementGetTypeID() else {
-            return false
+            return .notDone
         }
-        return ask { AXUIElementPerformAction(value as! AXUIElement, kAXPressAction as CFString) } == .success
+        return perform(kAXPressAction as CFString, on: value as! AXUIElement, ask)
+    }
+
+    /// For actions that do something again each time they are asked for.
+    nonisolated private static func perform(
+        _ action: CFString,
+        on element: AXUIElement,
+        _ ask: Caller
+    ) -> AppRequests.Outcome {
+        switch ask({ AXUIElementPerformAction(element, action) }) {
+        case .success: .done
+        case .cannotComplete: .unanswered
+        default: .notDone
+        }
     }
 
     // MARK: - Observation lifecycle
@@ -681,6 +716,7 @@ final class WindowRegistry: ObservableObject {
         forget(app.processIdentifier)
         registrations[app.processIdentifier] = nil
         readSchedules[app.processIdentifier] = nil
+        requestQueues[app.processIdentifier] = nil
     }
 
     /// Call when an app gained or lost its Dock icon, which some do while they
@@ -1060,6 +1096,18 @@ final class WindowRegistry: ObservableObject {
             // AX layer truly doesn't expose the window SCK sees.
             requestRead(of: pid, WindowReadRequest(isFull: true), .soon)
         }
+    }
+}
+
+/// One step of a change to a window. `AXUIElement` and the values are
+/// immutable, so any thread may send it.
+private nonisolated struct AttributeChange: @unchecked Sendable {
+    let element: AXUIElement
+    let attribute: CFString
+    let value: CFTypeRef
+
+    func send() -> AXError {
+        AXUIElementSetAttributeValue(element, attribute, value)
     }
 }
 
