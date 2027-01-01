@@ -1411,9 +1411,13 @@ final class MainWindow: NSPanel {
         )
         // Not animated: the dock grows around its center, and the tiles
         // animate themselves into the new length.
+        // A tile that is leaving still takes some of its room after the dock's
+        // own length has changed, so the window is longer even when nothing
+        // can be magnified.
+        let sideRoom = max(maximumGrowth, 120)
         let frame = position.isVertical
-            ? rest.insetBy(dx: 0, dy: -maximumGrowth)
-            : rest.insetBy(dx: -maximumGrowth, dy: 0)
+            ? rest.insetBy(dx: 0, dy: -sideRoom)
+            : rest.insetBy(dx: -sideRoom, dy: 0)
         applyFrame(
             frame,
             outOfSight: frame,
