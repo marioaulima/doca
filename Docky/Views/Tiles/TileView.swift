@@ -1285,15 +1285,14 @@ struct TileView: View {
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, self.isHovering else { return }
             isSwitchingPreview = false
-            if !isMouseDown {
-                WindowPreviewWindowController.shared.present(
-                    forBundleIdentifiers: bundleIDs,
-                    sourceTileID: sourceID,
-                    sourceFrame: globalTileFrame,
-                    preferredEdge: inwardPopoverEdge,
-                    dock: layout
-                )
-            }
+            guard !isMouseDown else { return }
+            WindowPreviewWindowController.shared.present(
+                forBundleIdentifiers: bundleIDs,
+                sourceTileID: sourceID,
+                sourceFrame: globalTileFrame,
+                preferredEdge: inwardPopoverEdge,
+                dock: layout
+            )
             updateTooltipPresentation()
         }
     }

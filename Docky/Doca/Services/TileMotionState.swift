@@ -47,6 +47,11 @@ final class TileMotionState {
         window?.screen != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
+    /// Whether any tile is still coming or going.
+    var isMoving: Bool {
+        motion.isMoving(at: CACurrentMediaTime())
+    }
+
     func slot(for tileID: String) -> TilePresenceSlot {
         if let slot = slots[tileID] { return slot }
         let slot = TilePresenceSlot()

@@ -34,7 +34,7 @@ struct AppTileView: View {
     /// Accessibility granted — without it the registry is empty and every
     /// running app would read as windowless.
     private var isIdle: Bool {
-        guard isRunning, PermissionsService.shared.accessibility == .granted else { return false }
+        guard isRunning, TileStatusStore.shared.isAccessibilityGranted else { return false }
         return !status.hasWindows
     }
 

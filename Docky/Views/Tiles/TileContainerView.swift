@@ -259,7 +259,7 @@ struct TileContainerView: View {
                 Group {
                     if position.isVertical {
                         sectionTilesView(section.tiles)
-                            .frame(maxWidth: .infinity, alignment: .top)
+                            .frame(maxWidth: .infinity, alignment: Alignment(horizontal: stackHorizontalAlignment, vertical: .top))
                             .padding(.top, leadingScrollInset)
                             .padding(.bottom, trailingScrollInset - effectiveTileSpacing)
                     } else {
@@ -1982,6 +1982,21 @@ struct TileContainerView: View {
         return CGSize(width: width, height: height)
     }
 
+    /// Whether an app dropped from outside only moves the tile it already has.
+    /// One that is in a folder gets a tile of its own.
+    private static func movesTile(ofApp bundleIdentifier: String, in tiles: [Tile]) -> Bool {
+        var hasTile = false
+        for tile in tiles {
+            switch tile.content {
+            case .app(let app) where app.bundleIdentifier == bundleIdentifier: hasTile = true
+            case .appFolder(let folder) where folder.apps.contains(where: { $0.bundleIdentifier == bundleIdentifier }):
+                return false
+            default: break
+            }
+        }
+        return hasTile
+    }
+
     static func previewedTiles(
         from tiles: [Tile],
         paletteDrag: DockEditPaletteDrag?,
@@ -1991,7 +2006,7 @@ struct TileContainerView: View {
     ) -> [Tile] {
         var previewTiles = tiles
 
-        if let externalAppDropPreview {
+        if let externalAppDropPreview, !movesTile(ofApp: externalAppDropPreview.bundleIdentifier, in: tiles) {
             let insertionIndex = previewTiles.firstIndex(where: { $0.id == "divider:trailing" }) ?? previewTiles.count
             previewTiles.insert(
                 Tile(id: "drop-preview", content: .app(externalAppDropPreview)),

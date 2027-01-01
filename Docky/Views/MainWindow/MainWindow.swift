@@ -1063,6 +1063,11 @@ final class MainWindow: NSPanel {
             // It may be back already, without an event so far.
             self.isPointerOnDock = self.isPointerOverDock
             guard !self.shouldRemainVisible else { return }
+            // Let a tile that was just removed from its menu finish leaving.
+            guard !self.layout.tileMotion.isMoving else {
+                self.scheduleHideIfNeeded()
+                return
+            }
             self.setVisibility(.hidden, animated: true)
         }
         hideWorkItem = workItem

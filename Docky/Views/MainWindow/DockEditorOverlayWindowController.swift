@@ -99,7 +99,7 @@ final class DockEditorOverlayWindowController: NSWindowController {
         }
 
         let overlay = screen.frame
-        let dock = mainWindow?.frame.intersection(overlay) ?? .null
+        let dock = mainWindow?.frameWithoutHop.intersection(overlay) ?? .null
         let panel = GalleryPanelPlacement.frame(
             dock: dock,
             visible: screen.visibleFrame,
