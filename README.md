@@ -12,7 +12,26 @@ gallery. If you find it useful, please consider
 > [!NOTE]
 > Doca is at an early stage. There is no download yet, so you build it yourself.
 
-<!-- screenshots -->
+![A dock with apps, two folders and six widgets](docs/images/doca-dock.png)
+
+![The widget gallery](docs/images/doca-gallery.jpg)
+
+<details>
+<summary>More pictures</summary>
+
+Glass dark, glass light, solid, no background, monochrome, and no background behind
+the widgets:
+
+![Six dock styles](docs/images/doca-styles.jpg)
+
+The layout settings:
+
+![Layout settings](docs/images/doca-layouts.png)
+
+</details>
+
+The app drew these pictures itself with sample data. A flat color stands in for the
+glass, which needs a real desktop behind it.
 
 ## What Doca adds
 
@@ -56,6 +75,7 @@ cd doca
 xcodebuild -project Docky.xcodeproj -scheme Docky -configuration Release \
   -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
 scripts/sign_local.sh build/Build/Products/Release/Doca.app
+rm -rf /Applications/Doca.app   # copying over an older build breaks its signature
 cp -R build/Build/Products/Release/Doca.app /Applications/
 ```
 
@@ -77,10 +97,12 @@ from Docky simple. Doca's own code is in [`Docky/Doca`](Docky/Doca).
 swift test   # the pure logic: timers, placement, clipboard rules, search
 ```
 
-Debug builds can draw the widgets to images without starting the dock:
+Debug builds can draw the widgets, or a whole sample dock, to images without starting
+the dock:
 
 ```sh
 Doca.app/Contents/MacOS/Doca --render-widgets ./shots
+scripts/render_dock.sh Doca.app ./shots
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the rest.
@@ -89,6 +111,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the rest.
 
 - Doca never contacts Docky's update server. In-app updates are off until Doca has
   its own releases.
+- Docky's widget store (getdocky.com) is still there, in Settings. Doca connects to it
+  only when you ask to see its widgets.
 - Like Docky, it uses private macOS APIs, so it cannot be on the Mac App Store.
 
 ## License
