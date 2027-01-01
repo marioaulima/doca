@@ -52,6 +52,10 @@ final class DockBadgeService: ObservableObject {
     // MARK: - Polling
 
     private func refresh() {
+        guard DockyPreferences.shared.showsAppBadges else {
+            if !badgesByBundleID.isEmpty { badgesByBundleID = [:] }
+            return
+        }
         var newBadges: [String: String] = [:]
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
             guard let bundleID = app.bundleIdentifier,

@@ -127,7 +127,11 @@ final class TileStore: ObservableObject {
             self?.rebuildTiles()
         }
         .store(in: &cancellables)
+        // Only which apps have media changes the list. Playback position and
+        // artwork arrive all the time while something plays.
         mediaPlayback.$statesByBundleIdentifier
+            .map { $0.mapValues(\.hasContent) }
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.refreshPinnedTilesFromPreferences()

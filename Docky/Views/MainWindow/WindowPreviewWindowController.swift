@@ -141,9 +141,14 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         let finalFrame = CGRect(origin: finalOrigin, size: windowSize)
         let initialFrame = CGRect(origin: initialOrigin, size: windowSize)
 
+        // Moving from app to app slides the open preview over instead of
+        // fading a new one in.
+        let isSwitching = window.isVisible && window.alphaValue > 0
         window.contentView = hostingView
-        window.setFrame(initialFrame, display: false)
-        window.alphaValue = 0
+        if !isSwitching {
+            window.setFrame(initialFrame, display: false)
+            window.alphaValue = 0
+        }
         window.orderFront(nil)
 
         NSAnimationContext.runAnimationGroup { context in

@@ -36,6 +36,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if GallerySnapshotRenderer.runIfRequested() { return }
         if LayoutSettingsSnapshotRenderer.runIfRequested() { return }
         if DockSnapshotRenderer.runIfRequested() { return }
+        if DockBenchmark.runIfRequested() { return }
         #endif
 
         // Not plain `.userInitiated`: that also disables idle system sleep,

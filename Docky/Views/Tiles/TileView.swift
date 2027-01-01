@@ -72,6 +72,19 @@ struct TileView: View {
         layout.sourceID(for: tile.id)
     }
 
+    private var launchStatus: AppTileStatus? {
+        guard case .app(let app) = tile.content else { return nil }
+        return status.app(app.bundleIdentifier)
+    }
+
+    /// The window has room above the icons only when they can grow.
+    private var launchBounceHeight: CGFloat {
+        let room = dockSettings.magnification
+            ? dockSettings.largeSize - dockSettings.displayTileSize
+            : preferences.effectiveTileVerticalPadding
+        return min(max(room, 4), effectiveTileSize * 0.45)
+    }
+
     private var activity: TileActivity {
         status.activity(sourceID)
     }
@@ -532,10 +545,11 @@ struct TileView: View {
 
     var body: some View {
         #if DEBUG
-        let _ = Self._printChanges()
-        #endif
-
+        let _ = DockBenchmark.tileBodies += 1
+        tileBody.onReceive(DockBenchmark.hovered) { updateHoverState(isHovering: $0 == tile.id) }
+        #else
         tileBody
+        #endif
     }
 
     private var tileBody: some View {
@@ -547,6 +561,7 @@ struct TileView: View {
             .shadow(color: iconShadowColor, radius: iconShadowRadius)
             .opacity(tileBodyOpacity * (isHovering ? preferences.effectiveTileHoverOpacity : 1))
             .brightness(pressDarkenAmount)
+            .modifier(LaunchBounce(status: launchStatus, height: launchBounceHeight, edge: position))
             .animation(.easeInOut(duration: 0.12), value: pressDarkenSignal)
             .animation(.easeInOut(duration: 0.15), value: isHovering)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -1259,7 +1274,9 @@ struct TileView: View {
             return
         }
 
-        let delay = max(0, preferences.windowPreviewHoverDelay)
+        // With a preview already open, the next app's replaces it at once.
+        let isSwitching = WindowPreviewWindowController.shared.presentedSourceTileID != nil
+        let delay = isSwitching ? 0 : max(0, preferences.windowPreviewHoverDelay)
         windowPreviewDelayTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, self.isHovering else { return }
@@ -1392,6 +1409,25 @@ struct TileView: View {
         }
     }
 
+    /// Modifier keys do what they do in Apple's Dock.
+    private func openApp(_ app: AppTile) {
+        let modifiers = NSEvent.modifierFlags.intersection([.command, .option])
+        if modifiers == .command {
+            WorkspaceService.shared.revealApplicationInFinder(bundleIdentifier: app.bundleIdentifier)
+            return
+        }
+        let previous = NSWorkspace.shared.frontmostApplication
+        WorkspaceService.shared.activateOrOpen(bundleIdentifier: app.bundleIdentifier)
+        if modifiers == .option, previous?.bundleIdentifier != app.bundleIdentifier {
+            previous?.hide()
+        } else if modifiers == [.command, .option] {
+            for other in NSWorkspace.shared.runningApplications
+            where other.activationPolicy == .regular && other.bundleIdentifier != app.bundleIdentifier {
+                other.hide()
+            }
+        }
+    }
+
     private func handleTap() {
         Self.logger.info("handleTap tileID=\(tile.id, privacy: .public) contentKind=\(tileContentKindDescription, privacy: .public)")
         // Tap-to-act always supersedes the hover preview.
@@ -1433,7 +1469,7 @@ struct TileView: View {
                 StartMenuService.shared.toggle()
                 return
             }
-            WorkspaceService.shared.activateOrOpen(bundleIdentifier: app.bundleIdentifier)
+            openApp(app)
         case .minimizedWindow(let window):
             isTooltipPresented = false
             _ = WorkspaceService.shared.restoreMinimizedWindow(window)

@@ -11,6 +11,7 @@ import Observation
 @Observable
 final class AppTileStatus {
     fileprivate(set) var isRunning = false
+    fileprivate(set) var isLaunching = false
     fileprivate(set) var isFrontmost = false
     fileprivate(set) var isHidden = false
     fileprivate(set) var hasWindows = false
@@ -48,6 +49,10 @@ final class TileStatusStore {
                 set(status, \.isRunning, byID[id] != nil)
                 set(status, \.isHidden, byID[id]?.isHidden == true)
             }
+        }
+        .store(in: &cancellables)
+        AppLaunchService.shared.$launching.sink { [weak self] launching in
+            self?.updateApps { id, status in set(status, \.isLaunching, launching.contains(id)) }
         }
         .store(in: &cancellables)
         WorkspaceService.shared.$frontmostBundleIdentifier.sink { [weak self] frontmost in
@@ -93,6 +98,7 @@ final class TileStatusStore {
         let workspace = WorkspaceService.shared
         let status = AppTileStatus()
         status.isRunning = workspace.isRunning(bundleIdentifier: bundleIdentifier)
+        status.isLaunching = AppLaunchService.shared.launching.contains(bundleIdentifier)
         status.isFrontmost = workspace.isFrontmost(bundleIdentifier: bundleIdentifier)
         status.isHidden = workspace.isHidden(bundleIdentifier: bundleIdentifier)
         status.hasWindows = !WindowRegistry.shared.windows(forBundleIdentifier: bundleIdentifier).isEmpty

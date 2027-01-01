@@ -3727,7 +3727,7 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
         static let autohideWindowDelay: TimeInterval = 0.5
         static let autohideAnimationDuration: TimeInterval = 0.22
         static let fullscreenRevealDelay: TimeInterval = 0.5
-        static let windowPreviewHoverDelay: TimeInterval = 1.0
+        static let windowPreviewHoverDelay: TimeInterval = 0.35
         static let windowPreviewLayout: WindowSwitcherLayout = .auto
         static let maximizedWindowBehavior: MaximizedWindowBehavior = .ignore
         static let hidesSystemDock = true

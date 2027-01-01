@@ -542,13 +542,7 @@ final class WorkspaceService: ObservableObject {
     }
 
     private func openApplication(at appURL: URL) {
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
-        NSWorkspace.shared.openApplication(
-            at: appURL,
-            configuration: configuration,
-            completionHandler: nil
-        )
+        AppLaunchService.shared.open(appURL)
     }
 
     func revealApplicationInFinder(bundleIdentifier: String) {
