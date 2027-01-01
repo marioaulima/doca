@@ -136,6 +136,26 @@ struct DockPlacementTests {
         }
     }
 
+    @Test func windowFrameIsOnWholePoints() {
+        // What NSWindow answered when it was asked for these.
+        let asked = CGRect(x: 16.8, y: -3.2, width: 300.4, height: 100)
+        let given = CGRect(x: 16, y: -4, width: 301, height: 100)
+        #expect(DockPlacement.windowFrame(asked) == given)
+        #expect(DockPlacement.windowFrame(given) == given)
+    }
+
+    @Test func outOfSightLeavesOnlyTheEmptyPartOnTheDisplay() {
+        for edge in DockEdge.allCases {
+            let size = edge.isVertical ? CGSize(width: 140, height: 400) : CGSize(width: 400, height: 140)
+            let shown = origin(edge, .center, distance: 12, size: size)
+            let hidden = DockPlacement.hiddenOrigin(shown: shown, size: size, screen: Self.screen, edge: edge)
+            let origin = DockPlacement.outOfSightOrigin(hidden: hidden, edge: edge, emptyDepth: 60)
+            let overlap = CGRect(origin: origin, size: size).intersection(Self.screen)
+            #expect((edge.isVertical ? overlap.width : overlap.height) == 60)
+            #expect(DockPlacement.outOfSightOrigin(hidden: hidden, edge: edge, emptyDepth: 0) == hidden)
+        }
+    }
+
     @Test func revealZoneHugsTheDisplayEdge() {
         let dock = CGRect(x: 1600, y: -180, width: 400, height: 80)
         let bottom = DockPlacement.revealZone(edge: .bottom, screen: Self.screen, dock: dock, thickness: 2)

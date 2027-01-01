@@ -31,6 +31,9 @@ final class ProfileSwitcherWindowController: NSWindowController {
     /// orderFront/orderOut the companion window on every observation
     /// tick. Driven by `applyStripVisibility`.
     private var isStripVisible = true
+    /// What the root view was last built for. The dock's slide moves this
+    /// window on every frame, and a new root view each time is a full layout.
+    private var builtLayout: (position: ResolvedDockWindowPosition, availableLength: CGFloat)?
 
     init(mainWindow: MainWindow) {
         self.mainWindow = mainWindow
@@ -111,6 +114,8 @@ final class ProfileSwitcherWindowController: NSWindowController {
         let visible = shouldShowStrip()
         guard force || visible != isStripVisible else { return }
         isStripVisible = visible
+        // The dock must not leave while the pointer is on its way to the strip.
+        mainWindow?.hoverCompanion = visible ? window : nil
         if visible {
             updateRootViewAndFrame()
             window.ignoresMouseEvents = (mainWindow?.alphaValue ?? 1) < 0.05
@@ -151,7 +156,8 @@ final class ProfileSwitcherWindowController: NSWindowController {
         MainWindow.geometryChanges
             .filter { [weak self] in $0 === self?.mainWindow }
             .sink { [weak self] _ in
-                self?.updateRootViewAndFrame()
+                guard let self, self.isStripVisible else { return }
+                self.updateRootViewAndFrame()
             }
             .store(in: &cancellables)
     }
@@ -176,14 +182,18 @@ final class ProfileSwitcherWindowController: NSWindowController {
         guard let window, let mainWindow else { return }
         let position = mainWindow.position
         let mainFrame = mainWindow.companionFrame
-        hostingController.rootView = ProfileSwitcherButtonView(
-            layoutService: mainWindow.layout,
-            dockPosition: position,
-            availableLength: Self.availableLength(for: position, mainFrame: mainFrame),
-            onActiveChange: { [weak self] active in
-                self?.applySwitcherActive(active)
-            }
-        )
+        let availableLength = Self.availableLength(for: position, mainFrame: mainFrame)
+        if builtLayout?.position != position || builtLayout?.availableLength != availableLength {
+            builtLayout = (position, availableLength)
+            hostingController.rootView = ProfileSwitcherButtonView(
+                layoutService: mainWindow.layout,
+                dockPosition: position,
+                availableLength: availableLength,
+                onActiveChange: { [weak self] active in
+                    self?.applySwitcherActive(active)
+                }
+            )
+        }
         hostingController.view.layoutSubtreeIfNeeded()
         let size = hostingController.view.fittingSize
         guard size.width > 0, size.height > 0 else { return }
@@ -212,7 +222,7 @@ final class ProfileSwitcherWindowController: NSWindowController {
             )
         }
 
-        window.setFrame(CGRect(origin: origin, size: size).integral, display: true)
+        window.place(CGRect(origin: origin, size: size).integral)
     }
 
     private static func availableLength(

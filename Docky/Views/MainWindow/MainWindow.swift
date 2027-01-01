@@ -114,13 +114,14 @@ final class MainWindowContainerView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
-        (window as? MainWindow)?.pointerDidEnterWindow()
+        (window as? MainWindow)?.pointerDidMove()
         forwardMagnificationPointer(atWindowPoint: event.locationInWindow)
         startPointerPolling()
     }
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
+        (window as? MainWindow)?.pointerDidMove()
         forwardMagnificationPointer(atWindowPoint: event.locationInWindow)
         startPointerPolling()
     }
@@ -128,7 +129,7 @@ final class MainWindowContainerView: NSView {
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         stopPointerPolling()
-        (window as? MainWindow)?.pointerDidExitWindow()
+        (window as? MainWindow)?.pointerDidMove()
         layout.magnification.clearPointer()
     }
 
@@ -140,11 +141,15 @@ final class MainWindowContainerView: NSView {
     }
 
     /// An inactive app gets far fewer mouse-moved events, with gaps of up to
-    /// 200 ms, and the dock panel never activates Docky. So magnification also
-    /// reads the pointer once per display frame. The poll stops while the
-    /// pointer rests, and the next mouse-moved event starts it again.
+    /// 200 ms, and the dock panel never activates Docky. So magnification and
+    /// a dock that hides also read the pointer once per display frame. The poll
+    /// stops while the pointer rests, and the next mouse-moved event starts it
+    /// again.
     private func startPointerPolling() {
-        guard pointerDisplayLink == nil, DockSettingsService.shared.magnification else { return }
+        guard pointerDisplayLink == nil,
+              DockSettingsService.shared.magnification || (window as? MainWindow)?.effectivelyAutohides == true else {
+            return
+        }
         let link = displayLink(target: self, selector: #selector(pollPointer(_:)))
         // Not `.common`: the dock must hold still while a context menu tracks.
         link.add(to: .main, forMode: .default)
@@ -174,28 +179,78 @@ final class MainWindowContainerView: NSView {
         // An inactive app can get the exit event late.
         guard isMousePoint(convert(pointInWindow, from: nil), in: bounds) else {
             stopPointerPolling()
+            (window as? MainWindow)?.pointerDidMove()
             layout.magnification.clearPointer()
             return
         }
-        forwardMagnificationPointer(atWindowPoint: pointInWindow)
+        (window as? MainWindow)?.pointerDidMove()
+        if DockSettingsService.shared.magnification {
+            forwardMagnificationPointer(atWindowPoint: pointInWindow)
+        }
+    }
+
+    /// A point of the window in the dock view's coordinates, whose origin is
+    /// at the top left: the ones SwiftUI reports frames in.
+    private func dockPoint(fromWindowPoint point: NSPoint) -> CGPoint {
+        let inHosting = contentView.convert(point, from: nil)
+        return contentView.isFlipped
+            ? inHosting
+            : CGPoint(x: inHosting.x, y: contentView.bounds.height - inHosting.y)
+    }
+
+    /// Whether a point of the window is on the dock as it is drawn right now,
+    /// and not in the empty room around it.
+    ///
+    /// - Parameters:
+    ///   - edgeReach: Space between the window and the display edge that
+    ///     counts as well.
+    ///   - awayReach: How far past the window's other side it goes on.
+    func isOverDock(windowPoint: NSPoint, edgeReach: CGFloat, awayReach: CGFloat?) -> Bool {
+        let (edge, alignment, size) = layout.snapshot
+        let canvas = layout.tileCanvasFrame
+        // Nothing is drawn before the first layout.
+        guard !canvas.isEmpty, size.width > 0, size.height > 0 else { return false }
+
+        let isFullAxis = DockyPreferences.shared.effectiveWindowAxisSizing == .fullAxis
+        let dock = DockHoverArea.dockFrame(
+            canvas: canvas,
+            size: size,
+            edge: edge,
+            alignment: alignment,
+            growth: isFullAxis ? 0 : layout.chromeMetrics.alongAxisGrowth,
+            offset: isFullAxis ? 0 : layout.chromeMetrics.alongAxisOffset
+        )
+        let (edgeInset, awayInset, room): (CGFloat, CGFloat, CGFloat) = switch edge {
+        case .top: (topConstraint.constant, bottomConstraint.constant, canvas.maxY - dock.maxY)
+        case .bottom: (bottomConstraint.constant, topConstraint.constant, dock.minY - canvas.minY)
+        case .left: (leadingConstraint.constant, trailingConstraint.constant, canvas.maxX - dock.maxX)
+        case .right: (trailingConstraint.constant, leadingConstraint.constant, dock.minX - canvas.minX)
+        }
+        return DockHoverArea(
+            edge: edge,
+            dock: dock,
+            tiles: Array(layout.tileFrames.values),
+            edgeReach: edgeReach + edgeInset,
+            awayReach: awayReach.map { $0 + awayInset + room } ?? 0
+        )
+        .contains(dockPoint(fromWindowPoint: windowPoint))
     }
 
     /// Pushes the live pointer position into the magnification service in
     /// the hosting view's top-left origin coordinate space, same as what
-    /// SwiftUI sees via `GeometryProxy.frame(in: .global)`. Caller flips Y
-    /// when the underlying NSHostingView isn't already flipped.
+    /// SwiftUI sees via `GeometryProxy.frame(in: .global)`.
     ///
     /// We only forward when the cursor is within the chrome's cross-axis
     /// strip. The window is taller (or wider, for side docks) than the
     /// chrome to make room for magnified icons, so a window-wide tracking
     /// area would magnify tiles as soon as the pointer entered the empty
-    /// headroom above the chrome, well before it ever touched a tile.
+    /// headroom above the chrome, well before it ever touched a tile. An icon
+    /// that is already magnified reaches into the headroom, and stays large
+    /// while the pointer is on that part of it.
     private func forwardMagnificationPointer(atWindowPoint pointInWindow: NSPoint) {
-        let inHosting = contentView.convert(pointInWindow, from: nil)
-        let topLeft: CGPoint = contentView.isFlipped
-            ? inHosting
-            : CGPoint(x: inHosting.x, y: contentView.bounds.height - inHosting.y)
-        guard cursorIsAtChromeFringe(topLeft, hostingSize: contentView.bounds.size) else {
+        let topLeft = dockPoint(fromWindowPoint: pointInWindow)
+        guard cursorIsAtChromeFringe(topLeft, hostingSize: contentView.bounds.size)
+            || layout.tileFrames.values.contains(where: { $0.contains(topLeft) }) else {
             layout.magnification.clearPointer()
             return
         }
@@ -205,10 +260,7 @@ final class MainWindowContainerView: NSView {
     /// Whether a click here lands on the dock's own background: on the
     /// chrome's empty areas, a divider or a spacer, but not on a tile.
     func isBackground(atWindowPoint pointInWindow: NSPoint) -> Bool {
-        let inHosting = contentView.convert(pointInWindow, from: nil)
-        let point = contentView.isFlipped
-            ? inHosting
-            : CGPoint(x: inHosting.x, y: contentView.bounds.height - inHosting.y)
+        let point = dockPoint(fromWindowPoint: pointInWindow)
         // While the dock is being edited, dividers and spacers are tiles the
         // user can move and remove.
         let handles = DockEditModeService.shared.isActive ? [] : layout.structuralTileIDs
@@ -283,7 +335,14 @@ final class MainWindow: NSPanel {
     private var globalDragRevealMonitor: Any?
     private var localDragRevealMonitor: Any?
     private var revealTriggerZone: CGRect = .zero
-    private var isPointerInsideWindow = false
+    private var isPointerOnDock = false
+    /// Whether the mouse button went down on this dock. It can be let go
+    /// without an event, by a drag session that takes over.
+    private var wasPressed = false
+    private var isMenuOpen = false
+    /// A window beside the dock that the pointer has to be able to reach, such
+    /// as the profile switcher.
+    weak var hoverCompanion: NSWindow?
     private var activeInteractionCount = 0
     private var visibilityState: VisibilityState
     private var hasCompletedSetup = false
@@ -301,6 +360,9 @@ final class MainWindow: NSPanel {
     /// onto a neighboring display.
     private var fadesWhenHidden = false
     private var isParked = false
+    /// Whether the dock is hidden and done moving.
+    private var isOutOfSight = false
+    private lazy var slide = DockSlideAnimator(window: self)
     private var lastAnchors: [CGRect?] = []
 
     /// Posted when the visible part of a dock moves or changes size, which
@@ -313,7 +375,7 @@ final class MainWindow: NSPanel {
 
     /// A floating dock has no edge to hide behind, so only a fullscreen app
     /// hides it.
-    private var effectivelyAutohides: Bool {
+    fileprivate var effectivelyAutohides: Bool {
         (preferences.autohidesWindow && !doca.isFloating) || isContentOverlapActive
     }
 
@@ -495,6 +557,7 @@ final class MainWindow: NSPanel {
         fullscreenRecheckWorkItem?.cancel()
         fullscreenRevealWorkItem?.cancel()
         removePointerMonitors()
+        slide.cancel()
         contentView = nil
         close()
     }
@@ -523,6 +586,7 @@ final class MainWindow: NSPanel {
         observeScreenAndSpaceInputs()
         observeWindowPlacementInputs()
         observeVisibilityInputs()
+        observeMenus()
         updatePointerScreenMonitoring()
         let initialOverlap = computeContentOverlapStateOnTargetScreen()
         isFullscreenActiveOnTargetScreen = initialOverlap.isFullscreen
@@ -621,7 +685,7 @@ final class MainWindow: NSPanel {
             .sink { [weak self] isActive in
                 guard let self else { return }
                 if isActive {
-                    self.hideWorkItem?.cancel()
+                    self.cancelHide()
                     self.setVisibility(.visible, animated: true)
                 } else {
                     self.scheduleHideIfNeeded()
@@ -640,7 +704,7 @@ final class MainWindow: NSPanel {
             .sink { [weak self] hasDrag in
                 guard let self else { return }
                 if hasDrag {
-                    self.hideWorkItem?.cancel()
+                    self.cancelHide()
                     self.setVisibility(.visible, animated: true)
                 } else {
                     self.scheduleHideIfNeeded()
@@ -648,6 +712,24 @@ final class MainWindow: NSPanel {
             }
             .store(in: &cancellables)
 
+    }
+
+    /// A menu opened from the dock holds it, even one that SwiftUI opens
+    /// without telling anybody.
+    private func observeMenus() {
+        NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)
+            .sink { [weak self] _ in
+                guard let self, self.isPointerOnDock else { return }
+                self.isMenuOpen = true
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)
+            .sink { [weak self] _ in
+                guard let self, self.isMenuOpen else { return }
+                self.isMenuOpen = false
+                self.scheduleHideIfNeeded()
+            }
+            .store(in: &cancellables)
     }
 
     private func observeScreenAndSpaceInputs() {
@@ -664,7 +746,8 @@ final class MainWindow: NSPanel {
         workspaceCenter.publisher(for: NSWorkspace.activeSpaceDidChangeNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.applyCurrentFrame(animated: false)
+                // A dock that is sliding goes on, it does not snap into place.
+                self?.applyCurrentFrame(animated: self?.slide.isRunning == true)
                 self?.updateFullscreenStateAndApply(animated: true)
                 // The space change fires during the fullscreen exit animation
                 // while the fullscreen window is still on-screen. Re-check once
@@ -765,8 +848,8 @@ final class MainWindow: NSPanel {
 
     /// A hidden panel sits off-screen, where its tracking area can't fire, so
     /// the reveal runs off monitored pointer movement instead. When autohide
-    /// is inactive the panel is always visible and `syncPointerPresence`
-    /// early-returns, so a global `.mouseMoved` monitor would wake Docky on
+    /// is inactive the panel is always visible and nothing depends on where
+    /// the pointer is, so a global `.mouseMoved` monitor would wake Docky on
     /// every system-wide pointer move for nothing — only keep it installed
     /// while autohide can actually hide us. Re-synced from
     /// `applyEffectiveVisibility` whenever that condition changes.
@@ -790,10 +873,10 @@ final class MainWindow: NSPanel {
             .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
         ]
         globalDragRevealMonitor = NSEvent.addGlobalMonitorForEvents(matching: revealEvents) { [weak self] _ in
-            self?.syncPointerPresence()
+            self?.pointerDidMove()
         }
         localDragRevealMonitor = NSEvent.addLocalMonitorForEvents(matching: revealEvents) { [weak self] event in
-            self?.syncPointerPresence()
+            self?.pointerDidMove()
             return event
         }
     }
@@ -809,16 +892,26 @@ final class MainWindow: NSPanel {
         }
     }
 
-    func pointerDidEnterWindow() {
-        // A faded-out dock still has its frame on a display, where the pointer
-        // can cross it. Only its edge brings it back.
-        if visibilityState == .hidden, fadesWhenHidden,
-           !revealTriggerZone.contains(NSEvent.mouseLocation) {
-            return
+    /// Checks where the pointer is after it moved, whoever noticed: a monitor,
+    /// the window's tracking area or the poll. They all ask the same question,
+    /// so they cannot contradict each other.
+    func pointerDidMove() {
+        let isOnDock = isPointerOverDock
+        if isOnDock != isPointerOnDock {
+            if isOnDock {
+                pointerDidEnterDock()
+            } else {
+                pointerDidLeaveDock()
+            }
+        } else if !isOnDock, hideWorkItem == nil {
+            // Something that held the dock can have ended without a word.
+            scheduleHideIfNeeded()
         }
+    }
 
-        isPointerInsideWindow = true
-        hideWorkItem?.cancel()
+    private func pointerDidEnterDock() {
+        isPointerOnDock = true
+        cancelHide()
 
         guard effectivelyAutohides else { return }
 
@@ -830,8 +923,8 @@ final class MainWindow: NSPanel {
         setVisibility(.visible, animated: true)
     }
 
-    func pointerDidExitWindow() {
-        isPointerInsideWindow = false
+    private func pointerDidLeaveDock() {
+        isPointerOnDock = false
         fullscreenRevealWorkItem?.cancel()
         fullscreenRevealWorkItem = nil
         scheduleHideIfNeeded()
@@ -846,60 +939,68 @@ final class MainWindow: NSPanel {
     private func scheduleFullscreenReveal() {
         fullscreenRevealWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
-            guard let self,
-                  self.isPointerInsideWindow,
-                  self.effectivelyAutohides
-            else { return }
+            guard let self else { return }
+            // A dock that was still leaving may have moved out from under it.
+            self.isPointerOnDock = self.isPointerOverDock
+            guard self.isPointerOnDock, self.effectivelyAutohides else { return }
             self.setVisibility(.visible, animated: true)
         }
         fullscreenRevealWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + preferences.fullscreenRevealDelay, execute: workItem)
     }
 
-    private func syncPointerPresence() {
-        guard effectivelyAutohides else { return }
-
+    /// Whether the pointer is on the dock itself, or on the strip along the
+    /// display edge that brings it back. The rest of the window is empty.
+    private var isPointerOverDock: Bool {
         let location = NSEvent.mouseLocation
-        let isOverDock = (visibilityState == .visible || !fadesWhenHidden) && frame.contains(location)
-        let containsPointer = isOverDock
-            || revealTriggerZone.contains(location)
-            || (visibilityState == .visible && edgeGapZone.contains(location))
-        if containsPointer, !isPointerInsideWindow {
-            pointerDidEnterWindow()
-        } else if !containsPointer, isPointerInsideWindow {
-            pointerDidExitWindow()
+        if revealTriggerZone.contains(location) { return true }
+        // A faded-out dock still has its frame on a display, where the pointer
+        // can cross it. Only its edge brings it back.
+        guard visibilityState == .visible || !(fadesWhenHidden || isOutOfSight),
+              let container = contentView as? MainWindowContainerView else {
+            return false
         }
+        // A dock that is coming in counts as there already, or a pointer that
+        // is faster would have left it. One that is leaving counts where it is.
+        let isVisible = visibilityState == .visible
+        let origin = isVisible ? slide.target?.origin ?? frame.origin : frame.origin
+        return container.isOverDock(
+            windowPoint: CGPoint(x: location.x - origin.x, y: location.y - origin.y),
+            edgeReach: isVisible ? distanceToDisplayEdge : 0,
+            awayReach: isVisible ? companionReach : nil
+        )
     }
 
     /// The space between a revealed dock and its display edge. The pointer
     /// crosses it on the way from the edge to the dock, which must not count
     /// as leaving.
-    private var edgeGapZone: CGRect {
-        guard let chrome = chromeScreenFrame() else { return .null }
-        let gap: CGFloat
-        if doca.isFloating {
-            guard let display = targetScreen()?.frame else { return .null }
-            gap = switch layout.snapshot.position {
-            case .bottom: chrome.minY - display.minY + 1
-            case .top: display.maxY - chrome.maxY + 1
-            case .left: chrome.minX - display.minX + 1
-            case .right: display.maxX - chrome.maxX + 1
-            }
-        } else {
-            gap = edgeGap > 0 ? edgeGap + 1 : 0
+    private var distanceToDisplayEdge: CGFloat {
+        guard doca.isFloating else { return edgeGap }
+        guard let chrome = floatingChromeFrame, let display = targetScreen()?.frame else { return 0 }
+        let distance = switch layout.snapshot.position {
+        case .bottom: chrome.minY - display.minY
+        case .top: display.maxY - chrome.maxY
+        case .left: chrome.minX - display.minX
+        case .right: display.maxX - chrome.maxX
         }
-        guard gap > 0 else { return .null }
+        return max(0, distance)
+    }
+
+    /// How far `hoverCompanion` extends past this window, away from the edge.
+    private var companionReach: CGFloat? {
+        guard let hoverCompanion, hoverCompanion.isVisible else { return nil }
+        let companion = hoverCompanion.frame
         return switch layout.snapshot.position {
-        case .bottom: CGRect(x: chrome.minX, y: chrome.minY - gap, width: chrome.width, height: gap)
-        case .top: CGRect(x: chrome.minX, y: chrome.maxY, width: chrome.width, height: gap)
-        case .left: CGRect(x: chrome.minX - gap, y: chrome.minY, width: gap, height: chrome.height)
-        case .right: CGRect(x: chrome.maxX, y: chrome.minY, width: gap, height: chrome.height)
+        case .bottom: companion.maxY - frame.maxY
+        case .top: frame.minY - companion.minY
+        case .left: companion.maxX - frame.maxX
+        case .right: frame.minX - companion.minX
         }
     }
 
     func beginInteraction() {
         activeInteractionCount += 1
-        hideWorkItem?.cancel()
+        cancelHide()
 
         guard effectivelyAutohides else { return }
         setVisibility(.visible, animated: true)
@@ -911,7 +1012,7 @@ final class MainWindow: NSPanel {
     }
 
     private func applyEffectiveVisibility(animated: Bool) {
-        hideWorkItem?.cancel()
+        cancelHide()
         // `effectivelyAutohides` may have just flipped (autohide pref,
         // fullscreen, or maximized state) — keep the reveal monitor in sync.
         updateRevealMonitoring()
@@ -926,20 +1027,37 @@ final class MainWindow: NSPanel {
     }
 
     private func scheduleHideIfNeeded() {
-        hideWorkItem?.cancel()
+        cancelHide()
 
-        guard effectivelyAutohides, !shouldRemainVisible else { return }
+        guard effectivelyAutohides, visibilityState == .visible else { return }
+        // The pointer can have gone anywhere while a menu or a panel was open.
+        isPointerOnDock = isPointerOverDock
+        guard !shouldRemainVisible else { return }
 
         let workItem = DispatchWorkItem { [weak self] in
-            guard let self, !self.shouldRemainVisible else { return }
+            guard let self else { return }
+            self.hideWorkItem = nil
+            // It may be back already, without an event so far.
+            self.isPointerOnDock = self.isPointerOverDock
+            guard !self.shouldRemainVisible else { return }
             self.setVisibility(.hidden, animated: true)
         }
         hideWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + preferences.autohideWindowDelay, execute: workItem)
     }
 
+    private func cancelHide() {
+        hideWorkItem?.cancel()
+        hideWorkItem = nil
+    }
+
     private var shouldRemainVisible: Bool {
-        isPointerInsideWindow || activeInteractionCount > 0 || editMode.isActive || DockDragService.shared.kind != nil
+        isPointerOnDock
+            || activeInteractionCount > 0
+            || isMenuOpen
+            || (wasPressed && NSEvent.pressedMouseButtons & 1 != 0)
+            || editMode.isActive
+            || DockDragService.shared.kind != nil
     }
 
     private func setVisibility(_ state: VisibilityState, animated: Bool) {
@@ -950,14 +1068,11 @@ final class MainWindow: NSPanel {
 
         // Re-requesting the current state must not touch the frame. During a
         // reveal the panel slides under the cursor, the content view's
-        // tracking area fires `mouseEntered`, and `pointerDidEnterWindow`
+        // tracking area fires `mouseEntered`, and `pointerDidEnterDock`
         // asks for `.visible` again while the slide is still in flight. A
-        // non-animated `setFrame` here would snap the panel fully on screen,
-        // after which the still-running animator reapplies its interpolated
-        // (near-hidden) frame and finishes the slide, producing a visible
-        // show / hide / show flicker. Layout-input changes already re-apply
-        // the frame through their own observers, so nothing is lost by
-        // returning early.
+        // non-animated request would cut that slide short. Layout-input
+        // changes already re-apply the frame through their own observers, so
+        // nothing is lost by returning early.
         guard visibilityState != state else { return }
 
         visibilityState = state
@@ -1202,7 +1317,21 @@ final class MainWindow: NSPanel {
         } else {
             frame = CGRect(x: layoutBounds.minX, y: restFrame.minY, width: layoutBounds.width, height: restFrame.height)
         }
-        applyFrame(frame, rest: restFrame, position: position, animated: animated, duration: duration)
+        let outOfSightOrigin = DockPlacement.outOfSightOrigin(
+            hidden: position.isVertical
+                ? CGPoint(x: hiddenOrigin.x, y: frame.minY)
+                : CGPoint(x: frame.minX, y: hiddenOrigin.y),
+            edge: position,
+            emptyDepth: magnificationHeadroom
+        )
+        applyFrame(
+            frame,
+            outOfSight: CGRect(origin: outOfSightOrigin, size: frame.size),
+            rest: restFrame,
+            position: position,
+            animated: animated,
+            duration: duration
+        )
     }
 
     /// Lays out a dock that is not attached to an edge. Its window hugs the
@@ -1282,8 +1411,12 @@ final class MainWindow: NSPanel {
         )
         // Not animated: the dock grows around its center, and the tiles
         // animate themselves into the new length.
+        let frame = position.isVertical
+            ? rest.insetBy(dx: 0, dy: -maximumGrowth)
+            : rest.insetBy(dx: -maximumGrowth, dy: 0)
         applyFrame(
-            position.isVertical ? rest.insetBy(dx: 0, dy: -maximumGrowth) : rest.insetBy(dx: -maximumGrowth, dy: 0),
+            frame,
+            outOfSight: frame,
             rest: rest,
             position: position,
             animated: false,
@@ -1293,8 +1426,12 @@ final class MainWindow: NSPanel {
 
     /// Applies a window frame that may be longer than the dock. The dock view
     /// pads itself by the difference to stay at `restFrame`.
+    ///
+    /// - Parameter outOfSight: Where the dock slides to and from while it
+    ///   hides, just past the edge. Its final hidden `frame` can be farther.
     private func applyFrame(
         _ frame: CGRect,
+        outOfSight: CGRect,
         rest restFrame: CGRect,
         position: DockEdge,
         animated: Bool,
@@ -1316,7 +1453,12 @@ final class MainWindow: NSPanel {
             leading: restFrameInsets.leading,
             trailing: restFrameInsets.trailing
         )
-        applyFrame(frame, animated: animated, duration: duration)
+        applyFrame(
+            DockPlacement.windowFrame(frame),
+            outOfSight: DockPlacement.windowFrame(outOfSight),
+            animated: animated,
+            duration: duration
+        )
         notifyIfChromeChanged()
     }
 
@@ -1327,34 +1469,63 @@ final class MainWindow: NSPanel {
         NotificationCenter.default.post(name: Self.chromeDidChangeNotification, object: self)
     }
 
-    private func applyFrame(_ frame: CGRect, animated: Bool, duration: TimeInterval?) {
-        let isFadedOut = visibilityState == .hidden && fadesWhenHidden
-        let targetAlpha: CGFloat = isFadedOut ? 0 : 1
+    private func applyFrame(_ frame: CGRect, outOfSight: CGRect, animated: Bool, duration: TimeInterval?) {
+        let isHidden = visibilityState == .hidden
+        let targetAlpha: CGFloat = isHidden && fadesWhenHidden ? 0 : 1
+        let slideDuration = duration ?? autohideAnimationDuration
 
-        // Coming back from the parking spot: fade in at the final place
-        // instead of sliding across the displays.
-        if isParked, !isFadedOut {
-            isParked = false
-            setFrame(frame, display: true, animate: false)
-        }
-
-        guard animated, hasResolvedInitialFrame, !isParked else {
-            setFrame(frame, display: true, animate: false)
+        // Nobody sees a hidden dock change, so it does not take the time.
+        guard animated, hasResolvedInitialFrame, slideDuration > 0, !(isHidden && isOutOfSight),
+              let slideScreen = targetScreen() ?? screen ?? NSScreen.main else {
             hasResolvedInitialFrame = true
-            if alphaValue != targetAlpha { alphaValue = targetAlpha }
-            if isFadedOut { park() }
+            settle(at: frame, alpha: targetAlpha)
             return
         }
 
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = duration ?? autohideAnimationDuration
-            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            animator().setFrame(frame, display: true)
-            if alphaValue != targetAlpha { animator().alphaValue = targetAlpha }
-        } completionHandler: { [weak self] in
-            guard let self, self.visibilityState == .hidden, self.fadesWhenHidden else { return }
-            self.park()
+        if isOutOfSight {
+            isOutOfSight = false
+            // Coming back from the parking spot: fade in at the final place
+            // instead of sliding across the displays.
+            place(isParked ? frame : outOfSight)
+            isParked = false
         }
+
+        var target = isHidden ? outOfSight : frame
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            // Only the fade is left, and a dock that does not fade just
+            // comes and goes.
+            guard targetAlpha != alphaValue else {
+                settle(at: frame, alpha: targetAlpha)
+                return
+            }
+            if isHidden { target = self.frame } else { place(frame) }
+        }
+
+        guard slide.isRunning || self.frame != target || alphaValue != targetAlpha else {
+            settle(at: frame, alpha: targetAlpha)
+            return
+        }
+
+        slide.slide(
+            to: target,
+            alpha: targetAlpha,
+            duration: slideDuration,
+            // A duration of its own means the dock changes shape in place.
+            curve: duration != nil ? .resize : isHidden ? .hide : .reveal,
+            on: slideScreen
+        ) { [weak self] in
+            self?.settle(at: frame, alpha: targetAlpha)
+        }
+    }
+
+    /// Puts the dock where it belongs right away, and ends any slide.
+    private func settle(at frame: CGRect, alpha: CGFloat) {
+        slide.cancel()
+        place(frame)
+        if alphaValue != alpha { alphaValue = alpha }
+        isOutOfSight = visibilityState == .hidden
+        isParked = false
+        if isOutOfSight, fadesWhenHidden { park() }
     }
 
     /// Moves a faded-out dock past every display. Left where it is, the
@@ -1372,7 +1543,13 @@ final class MainWindow: NSPanel {
             trackFloatingDrag(from: event)
             return
         }
+        // Dragging an icon out of the dock keeps the dock open.
+        if event.type == .leftMouseDown { wasPressed = true }
         super.sendEvent(event)
+        if event.type == .leftMouseUp, wasPressed {
+            wasPressed = false
+            pointerDidMove()
+        }
     }
 
     private func canDragFloatingDock(with event: NSEvent) -> Bool {

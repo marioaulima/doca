@@ -70,7 +70,10 @@ final class LaunchpadOverlayWindowController: NSWindowController {
         MainWindow.geometryChanges
             .filter { [weak self] in $0 === self?.mainWindow }
             .sink { [weak self] _ in
-                self?.updateFrame()
+                // Presenting places it. Until then, following every step of
+                // the dock's slide would only slow the slide down.
+                guard let self, self.window?.isVisible == true else { return }
+                self.updateFrame()
             }
             .store(in: &cancellables)
     }
@@ -165,6 +168,7 @@ final class LaunchpadOverlayWindowController: NSWindowController {
             ?? NSScreen.main?.frame
             ?? .zero
         guard !screenFrame.isEmpty else { return }
+        guard window.frame != screenFrame else { return }
         window.setFrame(screenFrame, display: window.isVisible)
     }
 

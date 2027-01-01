@@ -72,7 +72,10 @@ final class DockEditorHintWindowController: NSWindowController {
         MainWindow.geometryChanges
             .filter { [weak self] in $0 === self?.mainWindow }
             .sink { [weak self] _ in
-                self?.updateFrame()
+                // Presenting places it. Until then, following every step of
+                // the dock's slide would only slow the slide down.
+                guard let self, self.isInterruptingMainWindow else { return }
+                self.updateFrame()
             }
             .store(in: &cancellables)
     }

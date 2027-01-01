@@ -3611,6 +3611,7 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
         static let folderBadgePreviewStyle = "docky.folderBadgePreviewStyle"
         static let opensAtLogin = "docky.opensAtLogin"
         static let autohideWindowDelay = "docky.autohideWindowDelay"
+        static let hasDroppedOldAutohideWindowDelay = "docky.hasDroppedOldAutohideWindowDelay"
         static let autohideAnimationDuration = "docky.autohideAnimationDuration"
         static let fullscreenRevealDelay = "docky.fullscreenRevealDelay"
         static let windowPreviewHoverDelay = "docky.windowPreviewHoverDelay"
@@ -3724,7 +3725,9 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
         static let folderBadgeMode: FolderBadgeMode = .combined
         static let folderBadgePreviewStyle: FolderBadgePreviewStyle = .dot
         static let opensAtLogin = true
-        static let autohideWindowDelay: TimeInterval = 0.5
+        /// Apple's Dock leaves at once. This only forgives a pointer that
+        /// slips off the dock and comes right back.
+        static let autohideWindowDelay: TimeInterval = 0.08
         static let autohideAnimationDuration: TimeInterval = 0.22
         static let fullscreenRevealDelay: TimeInterval = 0.5
         static let windowPreviewHoverDelay: TimeInterval = 0.35
@@ -3866,6 +3869,14 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
         let storedFolderBadgeMode = defaults.string(forKey: Keys.folderBadgeMode)
         let storedFolderBadgePreviewStyle = defaults.string(forKey: Keys.folderBadgePreviewStyle)
         let storedOpensAtLogin = defaults.object(forKey: Keys.opensAtLogin) as? Bool
+        // 0.5 was the default. Saved by an earlier version, it is not a choice
+        // somebody made. Looked at once, so that 0.5 can still be chosen.
+        if !defaults.bool(forKey: Keys.hasDroppedOldAutohideWindowDelay) {
+            if defaults.object(forKey: Keys.autohideWindowDelay) as? Double == 0.5 {
+                defaults.removeObject(forKey: Keys.autohideWindowDelay)
+            }
+            defaults.set(true, forKey: Keys.hasDroppedOldAutohideWindowDelay)
+        }
         let storedAutohideWindowDelay = defaults.object(forKey: Keys.autohideWindowDelay) as? Double
         let storedAutohideAnimationDuration = defaults.object(forKey: Keys.autohideAnimationDuration) as? Double
         let storedFullscreenRevealDelay = defaults.object(forKey: Keys.fullscreenRevealDelay) as? Double
