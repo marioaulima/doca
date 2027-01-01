@@ -734,6 +734,7 @@ private final class MediaRemoteHelperProcess {
     private var process: Process?
     private var outputPipe: Pipe?
     private var bufferedOutput = Data()
+    private var quitObserver: NSObjectProtocol?
 
     func startIfNeeded() {
         guard process?.isRunning != true else {
@@ -747,6 +748,19 @@ private final class MediaRemoteHelperProcess {
         guard let launch = resolveLaunchConfiguration() else {
             Self.logger.error("Failed to resolve helper launch configuration")
             return
+        }
+
+        // The helper does not notice that the app is gone and would keep
+        // running after every quit.
+        if quitObserver == nil {
+            quitObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.stop() }
+            }
+            removeLeftovers(of: launch)
         }
 
         Self.logger.debug("Launching helper executable: \(launch.executablePath, privacy: .public)")
@@ -775,6 +789,18 @@ private final class MediaRemoteHelperProcess {
             Self.logger.error("Helper process failed to launch: \(error.localizedDescription, privacy: .public)")
             stop()
         }
+    }
+
+    /// Ends helpers of this same copy of the app that a crash left behind. Only
+    /// those have process 1 as their parent.
+    private func removeLeftovers(of launch: HelperLaunchConfiguration) {
+        guard let script = launch.arguments.first else { return }
+        let pkill = Process()
+        pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        pkill.arguments = ["-P", "1", "-f", NSRegularExpression.escapedPattern(for: script)]
+        // Waiting for a process that never started raises an exception.
+        guard (try? pkill.run()) != nil else { return }
+        pkill.waitUntilExit()
     }
 
     private func stop() {
