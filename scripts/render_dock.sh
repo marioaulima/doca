@@ -10,7 +10,7 @@ OUT="${2:?usage: scripts/render_dock.sh <path/to/Doca.app> <output folder>}"
 ID="io.github.marioaulima.doca.snapshots"
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"; defaults delete "$ID" >/dev/null 2>&1 || true' EXIT
+trap 'pkill -f "$WORK/Doca.app/" || true; rm -rf "$WORK"; defaults delete "$ID" >/dev/null 2>&1 || true' EXIT
 
 ditto "$APP" "$WORK/Doca.app"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $ID" "$WORK/Doca.app/Contents/Info.plist"
