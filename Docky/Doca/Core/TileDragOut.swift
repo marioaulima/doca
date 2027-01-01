@@ -58,6 +58,8 @@ nonisolated enum TileDragRemoval: Sendable {
     case forgetRecentApp
 
     enum Item: Sendable {
+        /// Also a folder that is drawn as the one app it has left to show. Only
+        /// that app goes.
         case app
         case finder
         case appFolder

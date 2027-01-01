@@ -1471,8 +1471,6 @@ struct TileContainerView: View {
         var isRunning = false
         let item: TileDragRemoval.Item
         switch tile.content {
-        case .app where store.isAppFolder(tileID: tile.id):
-            item = .appFolder
         case .app(let app):
             item = app.bundleIdentifier == "com.apple.finder" ? .finder : .app
             isRunning = WorkspaceService.shared.isRunning(bundleIdentifier: app.bundleIdentifier)

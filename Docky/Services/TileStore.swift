@@ -256,7 +256,12 @@ final class TileStore: ObservableObject {
             pinnedItems.append(.app(bundleIdentifier: bundleIdentifier))
         } else {
             guard pinnedItems.contains(where: { $0.kind == .app && $0.bundleIdentifier == bundleIdentifier }) else {
-                return false
+                // It may still be a tile of its own: a folder drawn as this app.
+                guard let tile = pinnedTiles.first(where: { self.bundleIdentifier(of: $0) == bundleIdentifier }) else {
+                    return false
+                }
+                removePinnedItem(tileID: tile.id)
+                return true
             }
             pinnedItems.removeAll { $0.kind == .app && $0.bundleIdentifier == bundleIdentifier }
         }
@@ -1652,7 +1657,15 @@ final class TileStore: ObservableObject {
         return folder.url.standardizedFileURL == normalizedFolderURL
     }
 
+    /// A folder that is drawn as the one app it has left to show loses only
+    /// that app. Nobody saw the others, or chose to remove them.
     func removePinnedItem(tileID: String) {
+        if isAppFolder(tileID: tileID),
+           let shownApp = pinnedTiles.first(where: { $0.id == tileID }).flatMap(bundleIdentifier(of:)) {
+            removeAppFromFolder(tileID: tileID, bundleIdentifier: shownApp)
+            return
+        }
+
         var pinnedItems = preferences.pinnedItems
         let originalCount = pinnedItems.count
         pinnedItems.removeAll { Self.pinnedTileID(for: $0) == tileID }
