@@ -83,6 +83,9 @@ final class SystemDockVisibilityService {
     }
 
     func setOrientation(_ orientation: DockSettingsService.Orientation) {
+        // Before `hide()` the person's own edge is not saved yet, so moving
+        // their Dock could never be undone.
+        guard hidesDock else { return }
         CFPreferencesSetAppValue("orientation" as CFString, orientation.rawValue as CFString, Self.dockDomain)
         CFPreferencesAppSynchronize(Self.dockDomain)
         restartDock()
