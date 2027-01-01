@@ -90,8 +90,19 @@ final class WindowReservationService {
     }
 
     private func scan(windows: [AppWindow]) {
-        guard let mainWindow = NSApp.windows.compactMap({ $0 as? MainWindow }).first,
-              let dockyScreen = mainWindow.screen,
+        // Drop bookkeeping for windows that no longer exist.
+        let liveIDs = Set(windows.map(\.id))
+        pendingTargets = pendingTargets.filter { liveIDs.contains($0.key) }
+        stuckFrames = stuckFrames.filter { liveIDs.contains($0.key) }
+
+        // Each dock only looks after the windows on its own display.
+        for dock in DockWindowsCoordinator.shared.docks {
+            scan(windows: windows, around: dock)
+        }
+    }
+
+    private func scan(windows: [AppWindow], around mainWindow: MainWindow) {
+        guard let dockyScreen = mainWindow.screen,
               let (dockyFrame, dockySide) = mainWindow.currentReservation,
               let primaryScreenHeight = NSScreen.screens.first?.frame.height
         else { return }
@@ -101,11 +112,6 @@ final class WindowReservationService {
 
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let now = Date()
-
-        // Drop bookkeeping for windows that no longer exist.
-        let liveIDs = Set(windows.map(\.id))
-        pendingTargets = pendingTargets.filter { liveIDs.contains($0.key) }
-        stuckFrames = stuckFrames.filter { liveIDs.contains($0.key) }
 
         for window in windows where window.processIdentifier != ownPID {
             if let until = windowCooldowns[window.id], now < until { continue }

@@ -83,6 +83,10 @@ final class SmartOrganizeProgressChipWindowController: NSWindowController {
 
     private func presentChip() {
         guard let window else { return }
+        if let dock = DockWindowsCoordinator.shared.activeDock, dock !== mainWindow {
+            endMainWindowInteraction()
+            mainWindow = dock
+        }
         updateFrame()
         beginMainWindowInteraction()
         window.orderFront(nil)

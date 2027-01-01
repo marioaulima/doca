@@ -21,6 +21,8 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
     private var isPreviewHovered = false
     private var isHoldingDockVisible = false
     private weak var heldMainWindow: MainWindow?
+    /// The dock whose tile was last presented.
+    private var dock = DockLayoutService.shared
     private var pendingDismissTask: Task<Void, Never>?
     private var dismissAnimationTask: Task<Void, Never>?
 
@@ -49,9 +51,14 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
         sourceTileID: String,
         sourceFrame: CGRect,
         cornerRadius: CGFloat,
-        renderedSpan: TileSpan
+        renderedSpan: TileSpan,
+        dock: DockLayoutService
     ) {
         guard let window else { return }
+
+        // The hold on the previous dock must not outlive the move.
+        if self.dock !== dock { endDockVisibilityHoldIfNeeded() }
+        self.dock = dock
 
         currentTileID = sourceTileID
         activeSourceTileID = sourceTileID
@@ -187,7 +194,7 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
 
     private func beginDockVisibilityHoldIfNeeded() {
         guard !isHoldingDockVisible else { return }
-        guard let mainWindow = NSApp.windows.compactMap({ $0 as? MainWindow }).first else { return }
+        guard let mainWindow = dock.window else { return }
 
         mainWindow.beginInteraction()
         heldMainWindow = mainWindow
@@ -244,7 +251,7 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
     }
 
     private func convertToScreen(_ frame: CGRect) -> CGRect {
-        guard let dockFrame = NSApp.windows.compactMap({ $0 as? MainWindow }).first?.frame else {
+        guard let dockFrame = dock.window?.frame else {
             return frame
         }
         return CGRect(
@@ -256,7 +263,7 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
     }
 
     private var dockEdge: NSRectEdge {
-        switch DockLayoutService.shared.position {
+        switch dock.position {
         case .top: return .minY
         case .bottom: return .maxY
         case .left: return .maxX

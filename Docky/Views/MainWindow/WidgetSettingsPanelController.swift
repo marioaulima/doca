@@ -25,16 +25,19 @@ final class WidgetSettingsPanelController: NSObject {
     private var globalClickMonitor: Any?
     private var localEventMonitor: Any?
     private weak var heldMainWindow: MainWindow?
+    /// The dock whose tile was last presented.
+    private var dock = DockLayoutService.shared
 
     private override init() { super.init() }
 
     /// `sourceFrame` is the tile's frame in MainWindow coordinates (SwiftUI `.global`).
-    func present(widget: WidgetTile, tileID: String, sourceFrame: CGRect) {
-        if currentTileID == tileID {
+    func present(widget: WidgetTile, tileID: String, sourceFrame: CGRect, dock: DockLayoutService) {
+        if currentTileID == tileID, self.dock === dock {
             dismiss()
             return
         }
         dismiss()
+        self.dock = dock
 
         let rootView = WidgetSettingsView(tileID: tileID, widget: widget) { [weak self] in
             self?.dismiss()
@@ -128,7 +131,7 @@ final class WidgetSettingsPanelController: NSObject {
 
     private func beginDockVisibilityHoldIfNeeded() {
         guard heldMainWindow == nil,
-              let mainWindow = NSApp.windows.compactMap({ $0 as? MainWindow }).first else {
+              let mainWindow = dock.window else {
             return
         }
         mainWindow.beginInteraction()
@@ -182,7 +185,7 @@ final class WidgetSettingsPanelController: NSObject {
     }
 
     private func convertToScreen(_ frame: CGRect) -> CGRect {
-        guard let dockFrame = NSApp.windows.compactMap({ $0 as? MainWindow }).first?.frame else {
+        guard let dockFrame = dock.window?.frame else {
             return frame
         }
         return CGRect(
@@ -194,7 +197,7 @@ final class WidgetSettingsPanelController: NSObject {
     }
 
     private var dockEdge: NSRectEdge {
-        switch DockLayoutService.shared.position {
+        switch dock.position {
         case .top: return .minY
         case .bottom: return .maxY
         case .left: return .maxX

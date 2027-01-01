@@ -36,6 +36,7 @@ final class ProfileSwitcherWindowController: NSWindowController {
         self.mainWindow = mainWindow
         let position = mainWindow.position
         let rootView = ProfileSwitcherButtonView(
+            layoutService: mainWindow.layout,
             dockPosition: position,
             availableLength: Self.availableLength(for: position, mainFrame: mainWindow.companionFrame),
             onActiveChange: { _ in }
@@ -49,6 +50,7 @@ final class ProfileSwitcherWindowController: NSWindowController {
 
         // Wire the callback now that `self` exists.
         hosting.rootView = ProfileSwitcherButtonView(
+            layoutService: mainWindow.layout,
             dockPosition: position,
             availableLength: Self.availableLength(for: position, mainFrame: mainWindow.companionFrame),
             onActiveChange: { [weak self] active in
@@ -175,6 +177,7 @@ final class ProfileSwitcherWindowController: NSWindowController {
         let position = mainWindow.position
         let mainFrame = mainWindow.companionFrame
         hostingController.rootView = ProfileSwitcherButtonView(
+            layoutService: mainWindow.layout,
             dockPosition: position,
             availableLength: Self.availableLength(for: position, mainFrame: mainFrame),
             onActiveChange: { [weak self] active in
@@ -228,6 +231,7 @@ private final class ProfileSwitcherCompanionWindow: NSWindow {
             backing: .buffered,
             defer: false
         )
+        isReleasedWhenClosed = false
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false

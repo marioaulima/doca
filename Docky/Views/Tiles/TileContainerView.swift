@@ -14,11 +14,11 @@ struct TileContainerView: View {
 
     @ObservedObject private var store = TileStore.shared
     private let dockSettings = DockSettingsService.shared
-    @ObservedObject private var layout = DockLayoutService.shared
+    let layout: DockLayoutService
     @Bindable private var preferences = DockyPreferences.shared
     @ObservedObject private var editMode = DockEditModeService.shared
     @ObservedObject private var dockDrag = DockDragService.shared
-    private let magnificationState = TileMagnificationState.shared
+    private var magnificationState: TileMagnificationState { layout.tileMagnification }
 
     @State private var draggedTileID: String?
     @State private var draggedTileOffset: CGFloat = 0
@@ -48,25 +48,31 @@ struct TileContainerView: View {
                 layout.setTileCanvasFrame(frame)
             }
             .onChange(of: dockDrag.cursorLocation) { location in
+                guard isDragTarget else { return }
                 updateExternalDragDestinationIndex(at: location)
                 updatePaletteDropDestinationFromCursor(at: location)
             }
             .onChange(of: dockDrag.kind) { kind in
                 if kind == nil {
                     dockDrag.destinationIndex = nil
-                } else {
+                } else if isDragTarget {
                     updateExternalDragDestinationIndex(at: dockDrag.cursorLocation)
                 }
             }
             .onChange(of: editMode.paletteDrag) { paletteDrag in
                 if paletteDrag == nil {
                     editMode.paletteDropDestination = nil
-                } else {
+                } else if isDragTarget {
                     updatePaletteDropDestinationFromCursor(at: dockDrag.cursorLocation)
                 }
             }
             .animation(tileMutationAnimation, value: displayTiles)
         }
+    }
+
+    /// Whether the drag's cursor location is in this dock's coordinates.
+    private var isDragTarget: Bool {
+        dockDrag.targetLayout === layout
     }
 
     @ViewBuilder
@@ -1195,7 +1201,7 @@ struct TileContainerView: View {
             // Drag wins over hover/widget previews — they'd block the cursor
             // and confuse the reorder animation otherwise.
             WindowPreviewWindowController.shared.dismissCurrent()
-            WidgetExpansionWindowController.shared.dismiss(sourceTileID: tile.id)
+            WidgetExpansionWindowController.shared.dismiss(sourceTileID: layout.sourceID(for: tile.id))
             Self.logger.info(
                 "Drag started tile=\(tileLogDescription(tile), privacy: .public) pinnedSource=\(isPinnedReorderable(tileID: tile.id), privacy: .public) trailingSource=\(isTrailingReorderable(tileID: tile.id), privacy: .public) startPinnedIndex=\(optionalIndexDescription(draggedPinnedTileDestinationIndex), privacy: .public) startTrailingIndex=\(optionalIndexDescription(draggedTrailingTileDestinationIndex), privacy: .public)"
             )

@@ -26,7 +26,7 @@ struct TileView: View {
     /// `nil` falls back to the shared `DockLayoutService` size.
     let renderedTileSize: CGFloat?
     private let dockSettings = DockSettingsService.shared
-    @ObservedObject private var layout = DockLayoutService.shared
+    @Environment(\.dockLayout) private var layout
     @Bindable private var preferences = DockyPreferences.shared
     @ObservedObject private var workspace = WorkspaceService.shared
     // Not an @ObservedObject: media state is read only inside context-menu
@@ -71,13 +71,17 @@ struct TileView: View {
         self.isAppFolderDropTarget = isAppFolderDropTarget
         self.isTrashDropTarget = isTrashDropTarget
         self.renderedTileSize = renderedTileSize
-        self._layout = ObservedObject(wrappedValue: DockLayoutService.shared)
         self._preferences = Bindable(wrappedValue: DockyPreferences.shared)
         self._workspace = ObservedObject(wrappedValue: WorkspaceService.shared)
         self._editMode = ObservedObject(wrappedValue: DockEditModeService.shared)
         self._widgetExpansion = ObservedObject(wrappedValue: WidgetExpansionWindowController.shared)
         self._dockDrag = ObservedObject(wrappedValue: DockDragService.shared)
         self._dockBadges = ObservedObject(wrappedValue: DockBadgeService.shared)
+    }
+
+    /// Names this tile on this dock: the same tile can be on several.
+    private var sourceID: String {
+        layout.sourceID(for: tile.id)
     }
 
     private func contextActions(modifierFlags: NSEvent.ModifierFlags) -> [ContextAction] {
@@ -384,7 +388,7 @@ struct TileView: View {
     /// tracked by `TilePressService`'s NSEvent monitor) or active
     /// drop-target. Drives the `.brightness` darken below.
     private var pressDarkenSignal: Bool {
-        participatesInPressDarken && (tilePress.pressedTileID == tile.id || isDocumentDropTarget)
+        participatesInPressDarken && (tilePress.pressedTileID == sourceID || isDocumentDropTarget)
     }
 
     private var showsAppFolderDropBackdrop: Bool {
@@ -576,7 +580,7 @@ struct TileView: View {
                 globalTileFrame = newFrame
             }
             .onChange(of: isHovering) { isHovering in
-                TilePressService.shared.registerHover(tileID: tile.id, isHovering: isHovering)
+                TilePressService.shared.registerHover(tileID: sourceID, isHovering: isHovering)
                 updateWidgetExpansionPresentation(isHovering: isHovering, sourceFrame: globalTileFrame)
             }
             .onDisappear {
@@ -585,15 +589,15 @@ struct TileView: View {
                 windowPreviewDelayTask?.cancel()
                 windowPreviewDelayTask = nil
                 isHovering = false
-                WidgetExpansionWindowController.shared.dismiss(sourceTileID: tile.id)
+                WidgetExpansionWindowController.shared.dismiss(sourceTileID: sourceID)
                 isTooltipPresented = false
                 isFolderPopoverPresented = false
                 isFolderListMenuPresented = false
                 isAppFolderPopoverPresented = false
                 isAppFolderListMenuPresented = false
                 isContextMenuPresented = false
-                WindowPreviewWindowController.shared.dismiss(sourceTileID: tile.id)
-                TilePressService.shared.clearHover(tileID: tile.id)
+                WindowPreviewWindowController.shared.dismiss(sourceTileID: sourceID)
+                TilePressService.shared.clearHover(tileID: sourceID)
             }
             .onChange(of: isFolderPopoverPresented) { isPresented in
                 updateTooltipPresentation()
@@ -610,13 +614,13 @@ struct TileView: View {
                 guard isActive else { return }
                 widgetExpansionTask?.cancel()
                 widgetExpansionTask = nil
-                WidgetExpansionWindowController.shared.dismiss(sourceTileID: tile.id)
+                WidgetExpansionWindowController.shared.dismiss(sourceTileID: sourceID)
             }
             .onChange(of: windowPreview.activeSourceTileID) { _ in
                 updateTooltipPresentation()
             }
             .onChange(of: dockDrag.springLoadedTileID) { springLoaded in
-                guard springLoaded == tile.id else { return }
+                guard springLoaded == tile.id, dockDrag.targetLayout === layout else { return }
                 switch tile.content {
                 case .appFolder:
                     if !isAppFolderPopoverPresented {
@@ -1103,7 +1107,7 @@ struct TileView: View {
                     renderedSpan: renderedWidgetSpan(for: displayedWidget.effectiveSpan),
                     isWithinStack: false,
                     isExpanded: false,
-                    isExpandedPreviewOpen: widgetExpansion.activeSourceTileID == tile.id
+                    isExpandedPreviewOpen: widgetExpansion.activeSourceTileID == sourceID
                 )
             } else {
                 AppTileView(
@@ -1149,7 +1153,7 @@ struct TileView: View {
                 renderedSpan: renderedWidgetSpan(for: widget.effectiveSpan),
                 isWithinStack: false,
                 isExpanded: false,
-                isExpandedPreviewOpen: widgetExpansion.activeSourceTileID == tile.id
+                isExpandedPreviewOpen: widgetExpansion.activeSourceTileID == sourceID
             )
         case .smartStack(let stack):
             SmartStackTileView(
@@ -1245,12 +1249,12 @@ struct TileView: View {
               !isAppFolderPopoverPresented,
               !isAppFolderListMenuPresented
         else {
-            WindowPreviewWindowController.shared.requestDismiss(sourceTileID: tile.id)
+            WindowPreviewWindowController.shared.requestDismiss(sourceTileID: sourceID)
             return
         }
 
         if !isHovering {
-            WindowPreviewWindowController.shared.requestDismiss(sourceTileID: tile.id)
+            WindowPreviewWindowController.shared.requestDismiss(sourceTileID: sourceID)
             return
         }
 
@@ -1259,7 +1263,7 @@ struct TileView: View {
             !workspace.appWindows(bundleIdentifier: id).isEmpty
         }
         guard hasAnyWindow else {
-            WindowPreviewWindowController.shared.requestDismiss(sourceTileID: tile.id)
+            WindowPreviewWindowController.shared.requestDismiss(sourceTileID: sourceID)
             return
         }
 
@@ -1269,9 +1273,10 @@ struct TileView: View {
             guard !Task.isCancelled, self.isHovering else { return }
             WindowPreviewWindowController.shared.present(
                 forBundleIdentifiers: bundleIDs,
-                sourceTileID: tile.id,
+                sourceTileID: sourceID,
                 sourceFrame: globalTileFrame,
-                preferredEdge: inwardPopoverEdge
+                preferredEdge: inwardPopoverEdge,
+                dock: layout
             )
         }
     }
@@ -1328,7 +1333,7 @@ struct TileView: View {
               !isContextMenuPresented,
               !editMode.isActive
         else {
-            WidgetExpansionWindowController.shared.requestDismiss(sourceTileID: tile.id)
+            WidgetExpansionWindowController.shared.requestDismiss(sourceTileID: sourceID)
             return
         }
 
@@ -1338,10 +1343,11 @@ struct TileView: View {
             guard self.isHovering, !self.isContextMenuPresented, !self.editMode.isActive else { return }
             WidgetExpansionWindowController.shared.present(
                 widget: widget,
-                sourceTileID: tile.id,
+                sourceTileID: sourceID,
                 sourceFrame: sourceFrame,
                 cornerRadius: nonAppTileCornerRadius,
-                renderedSpan: expandableWidgetRenderedSpan
+                renderedSpan: expandableWidgetRenderedSpan,
+                dock: layout
             )
         }
     }
@@ -1356,12 +1362,12 @@ struct TileView: View {
             // the preview shouldn't sit underneath it.
             windowPreviewDelayTask?.cancel()
             windowPreviewDelayTask = nil
-            WindowPreviewWindowController.shared.dismiss(sourceTileID: tile.id)
+            WindowPreviewWindowController.shared.dismiss(sourceTileID: sourceID)
 
             if expandableWidget != nil {
                 widgetExpansionTask?.cancel()
                 widgetExpansionTask = nil
-                WidgetExpansionWindowController.shared.dismiss(sourceTileID: tile.id)
+                WidgetExpansionWindowController.shared.dismiss(sourceTileID: sourceID)
             }
         }
     }
@@ -1377,7 +1383,7 @@ struct TileView: View {
             && !isAppFolderPopoverPresented
             && !isAppFolderListMenuPresented
             && !isContextMenuPresented
-            && windowPreview.activeSourceTileID != tile.id
+            && windowPreview.activeSourceTileID != sourceID
 
         guard shouldShow else {
             isTooltipPresented = false
@@ -1409,7 +1415,7 @@ struct TileView: View {
         // Tap-to-act always supersedes the hover preview.
         windowPreviewDelayTask?.cancel()
         windowPreviewDelayTask = nil
-        WindowPreviewWindowController.shared.dismiss(sourceTileID: tile.id)
+        WindowPreviewWindowController.shared.dismiss(sourceTileID: sourceID)
 
         // If the Start menu is open, taps on other tiles should dismiss
         // it (the dock-window event monitor stays out of the way so the
@@ -2216,7 +2222,8 @@ struct TileView: View {
             WidgetSettingsPanelController.shared.present(
                 widget: widget,
                 tileID: tile.id,
-                sourceFrame: globalTileFrame
+                sourceFrame: globalTileFrame,
+                dock: layout
             )
         }
     }

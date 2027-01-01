@@ -9,7 +9,7 @@ import SwiftUI
 struct DividerTileView: View {
     let tileID: String
     private let dockSettings = DockSettingsService.shared
-    @ObservedObject private var layout = DockLayoutService.shared
+    @Environment(\.dockLayout) private var layout
     @Bindable private var preferences = DockyPreferences.shared
 
     var body: some View {

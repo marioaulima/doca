@@ -107,6 +107,8 @@ final class DockEditorHintWindowController: NSWindowController {
 
         guard !preferences.hasSeenDockEditorHint else { return }
         guard !editMode.isActive else { return }
+        // Shown once, so there is never a hold on another dock to give back.
+        mainWindow = DockWindowsCoordinator.shared.activeDock ?? mainWindow
         guard let window, let mainWindow, mainWindow.isVisible else { return }
 
         preferences.hasSeenDockEditorHint = true

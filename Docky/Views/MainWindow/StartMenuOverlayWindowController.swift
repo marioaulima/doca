@@ -87,12 +87,6 @@ final class StartMenuOverlayWindowController: NSWindowController {
     /// addChildWindow already translates the child for parent moves,
     /// but it can't see chrome shifts that happen inside the parent.
     private func observeChromeAndParent() {
-        DockLayoutService.shared.$chromeSize
-            .removeDuplicates(by: { abs($0.width - $1.width) < 0.5 && abs($0.height - $1.height) < 0.5 })
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.updateFrameIfPresented() }
-            .store(in: &cancellables)
-
         MainWindow.geometryChanges
             .filter { [weak self] in $0 === self?.mainWindow }
             .sink { [weak self] _ in
@@ -107,7 +101,13 @@ final class StartMenuOverlayWindowController: NSWindowController {
     }
 
     private func present() {
-        guard let panel = window as? StartMenuPanel, let main = mainWindow else { return }
+        guard let panel = window as? StartMenuPanel else { return }
+        if let dock = DockWindowsCoordinator.shared.activeDock, dock !== mainWindow {
+            detachFromParent()
+            endMainInteraction()
+            mainWindow = dock
+        }
+        guard let main = mainWindow else { return }
         updateFrame()
         beginMainInteraction()
         if !isAttachedToParent {
@@ -127,13 +127,16 @@ final class StartMenuOverlayWindowController: NSWindowController {
         removeDismissMonitors()
         animateAlpha(to: 0) { [weak self] in
             guard let self, let panel = self.window as? StartMenuPanel else { return }
-            if self.isAttachedToParent, let main = self.mainWindow {
-                main.removeChildWindow(panel)
-                self.isAttachedToParent = false
-            }
+            self.detachFromParent()
             panel.orderOut(nil)
             self.endMainInteraction()
         }
+    }
+
+    private func detachFromParent() {
+        guard isAttachedToParent, let window else { return }
+        window.parent?.removeChildWindow(window)
+        isAttachedToParent = false
     }
 
     private func updateFrame() {
@@ -233,7 +236,7 @@ final class StartMenuOverlayWindowController: NSWindowController {
             // calls `toggle()`, which closes the menu cleanly. If we
             // also dismissed here, the tap handler would see
             // `isPresented == false` and reopen on the same click.
-            if let eventWindow = event.window, eventWindow === self.mainWindow {
+            if event.window is MainWindow {
                 return event
             }
             dismissIfOutside()

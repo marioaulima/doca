@@ -368,8 +368,10 @@ final class DockEditorOverlayWindowController: NSWindowController {
 
     private func observeMainWindow() {
         MainWindow.geometryChanges
-            .filter { [weak self] in $0 === self?.mainWindow }
-            .sink { [weak self] _ in
+            // Without a dock, its display was unplugged: move to another one.
+            .filter { [weak self] in self?.mainWindow == nil || $0 === self?.mainWindow }
+            .sink { [weak self] dock in
+                self?.mainWindow = dock
                 self?.updateFrame()
             }
             .store(in: &cancellables)
@@ -384,6 +386,7 @@ final class DockEditorOverlayWindowController: NSWindowController {
     }
 
     private func presentOverlay() {
+        mainWindow = DockWindowsCoordinator.shared.activeDock ?? mainWindow
         updateFrame()
         overlayState.ensureSelection(in: DockEditorGalleryItem.allItems)
         guard let window, let mainWindow else {

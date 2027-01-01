@@ -12,6 +12,7 @@ import AppKit
 import SwiftUI
 
 struct ProfileSwitcherButtonView: View {
+    let layoutService: DockLayoutService
     let dockPosition: ResolvedDockWindowPosition
     /// Length of the scroll viewport along the dock axis. Driven by the
     /// dock window's frame so the strip can extend the full dock width
@@ -25,7 +26,6 @@ struct ProfileSwitcherButtonView: View {
     @Bindable private var preferences = DockyPreferences.shared
     @Bindable private var profileService = ProfileService.shared
     private let dockSettings = DockSettingsService.shared
-    @ObservedObject private var layoutService = DockLayoutService.shared
     @State private var isHoveringZone = false
     @State private var isHoveringButton = false
     /// Held true for 1s after the user picks a profile so the ball stays

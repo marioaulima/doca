@@ -15,9 +15,13 @@ struct MainWindowView: View {
 
     private let dockSettings = DockSettingsService.shared
     @Bindable private var preferences = DockyPreferences.shared
-    @ObservedObject private var layoutService = DockLayoutService.shared
-    private let magnification = DockMagnificationService.shared
-    @ObservedObject private var chromeMetrics = DockChromeMetricsService.shared
+    let layoutService: DockLayoutService
+    private var magnification: DockMagnificationService { layoutService.magnification }
+    private var chromeMetrics: DockChromeMetricsService { layoutService.chromeMetrics }
+
+    init(layout: DockLayoutService) {
+        layoutService = layout
+    }
 
     var body: some View {
         #if DEBUG
@@ -33,7 +37,7 @@ struct MainWindowView: View {
         // grown past the dock (magnification on a dock that fills its
         // edge) would otherwise enlarge the stack it sits in and shift the
         // tile canvas, throwing off the cursor-to-tile mapping.
-        TileContainerView()
+        TileContainerView(layout: layoutService)
             .background(alignment: dockEdge) {
                 chromeBackground()
                     .frame(width: chromeFrameSize?.width, height: chromeFrameSize?.height)
@@ -54,6 +58,7 @@ struct MainWindowView: View {
         .padding(isVertical ? .top : .leading, layoutService.alongAxisLeadingInset)
         .padding(isVertical ? .bottom : .trailing, layoutService.alongAxisTrailingInset)
         .compositingGroup()
+        .environment(\.dockLayout, layoutService)
     }
 
     private var isTrackingMagnification: Bool {
@@ -328,7 +333,7 @@ final class ClickThroughHostingView: NSHostingView<MainWindowView> {
                 urls.map(\.path).joined(separator: ", "),
                 pasteboardTypes.joined(separator: ", ")
             )
-            DockDragService.shared.begin(kind: kind, at: location)
+            DockDragService.shared.begin(kind: kind, at: location, in: rootView.layoutService)
             updateSystemDragImageVisibility(in: sender)
             return .copy
         }
@@ -338,7 +343,7 @@ final class ClickThroughHostingView: NSHostingView<MainWindowView> {
                 urls.map(\.path).joined(separator: ", "),
                 pasteboardTypes.joined(separator: ", ")
             )
-            DockDragService.shared.cursorLocation = location
+            DockDragService.shared.updateCursor(location, in: rootView.layoutService)
             updateSystemDragImageVisibility(in: sender)
             return .copy
         }
@@ -365,12 +370,12 @@ final class ClickThroughHostingView: NSHostingView<MainWindowView> {
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
         let location = convert(sender.draggingLocation, from: nil)
         if DockDragService.shared.kind != nil {
-            DockDragService.shared.updateCursor(location)
+            DockDragService.shared.updateCursor(location, in: rootView.layoutService)
             updateSystemDragImageVisibility(in: sender)
             return .copy
         }
         if DockEditModeService.shared.paletteDrag != nil {
-            DockDragService.shared.cursorLocation = location
+            DockDragService.shared.updateCursor(location, in: rootView.layoutService)
             updateSystemDragImageVisibility(in: sender)
             return .copy
         }

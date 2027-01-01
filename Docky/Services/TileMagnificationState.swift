@@ -26,8 +26,6 @@ final class TileMagnificationSlot {
 
 @Observable
 final class TileMagnificationState {
-    static let shared = TileMagnificationState()
-
     /// Inputs for resolving magnification that don't depend on the pointer.
     /// Built by the tile canvas whenever its layout changes.
     struct Context {
@@ -58,9 +56,12 @@ final class TileMagnificationState {
     @ObservationIgnored private var slots: [String: TileMagnificationSlot] = [:]
     @ObservationIgnored private var context: Context?
     @ObservationIgnored private var isResolveScheduled = false
-    @ObservationIgnored private let pointer = DockMagnificationService.shared
+    @ObservationIgnored private let pointer: DockMagnificationService
+    @ObservationIgnored private let chromeMetrics: DockChromeMetricsService
 
-    private init() {
+    init(pointer: DockMagnificationService, chromeMetrics: DockChromeMetricsService) {
+        self.pointer = pointer
+        self.chromeMetrics = chromeMetrics
         pointer.onUpdate = { [weak self] in
             self?.resolve()
         }
@@ -193,6 +194,6 @@ final class TileMagnificationState {
         if self.anchorOffset != anchorOffset {
             self.anchorOffset = anchorOffset
         }
-        DockChromeMetricsService.shared.setAlongAxis(growth: growth, offset: chromeOffset)
+        chromeMetrics.setAlongAxis(growth: growth, offset: chromeOffset)
     }
 }

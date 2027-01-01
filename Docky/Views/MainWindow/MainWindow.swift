@@ -10,7 +10,8 @@ import Combine
 import SwiftUI
 
 final class MainWindowContainerView: NSView {
-    private let contentView = ClickThroughHostingView(rootView: MainWindowView())
+    private let layout: DockLayoutService
+    private let contentView: ClickThroughHostingView
     private var trackingArea: NSTrackingArea?
     private var topConstraint: NSLayoutConstraint!
     private var bottomConstraint: NSLayoutConstraint!
@@ -21,12 +22,17 @@ final class MainWindowContainerView: NSView {
     private var lastPointerMoveTime: CFTimeInterval = 0
     private static let pointerRestDuration: CFTimeInterval = 0.5
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    init(layout: DockLayoutService) {
+        self.layout = layout
+        contentView = ClickThroughHostingView(rootView: MainWindowView(layout: layout))
+        super.init(frame: .zero)
         setup()
     }
 
+    /// Loaded from the nib, which only holds the primary dock.
     required init?(coder: NSCoder) {
+        layout = .shared
+        contentView = ClickThroughHostingView(rootView: MainWindowView(layout: .shared))
         super.init(coder: coder)
         setup()
     }
@@ -123,7 +129,7 @@ final class MainWindowContainerView: NSView {
         super.mouseExited(with: event)
         stopPointerPolling()
         (window as? MainWindow)?.pointerDidExitWindow()
-        DockMagnificationService.shared.clearPointer()
+        layout.magnification.clearPointer()
     }
 
     override func viewDidMoveToWindow() {
@@ -168,7 +174,7 @@ final class MainWindowContainerView: NSView {
         // An inactive app can get the exit event late.
         guard isMousePoint(convert(pointInWindow, from: nil), in: bounds) else {
             stopPointerPolling()
-            DockMagnificationService.shared.clearPointer()
+            layout.magnification.clearPointer()
             return
         }
         forwardMagnificationPointer(atWindowPoint: pointInWindow)
@@ -190,10 +196,10 @@ final class MainWindowContainerView: NSView {
             ? inHosting
             : CGPoint(x: inHosting.x, y: contentView.bounds.height - inHosting.y)
         guard cursorIsAtChromeFringe(topLeft, hostingSize: contentView.bounds.size) else {
-            DockMagnificationService.shared.clearPointer()
+            layout.magnification.clearPointer()
             return
         }
-        DockMagnificationService.shared.updatePointer(at: topLeft)
+        layout.magnification.updatePointer(at: topLeft)
     }
 
     /// Whether a click here lands on the dock's own background: on the
@@ -203,7 +209,6 @@ final class MainWindowContainerView: NSView {
         let point = contentView.isFlipped
             ? inHosting
             : CGPoint(x: inHosting.x, y: contentView.bounds.height - inHosting.y)
-        let layout = DockLayoutService.shared
         // While the dock is being edited, dividers and spacers are tiles the
         // user can move and remove.
         let handles = DockEditModeService.shared.isActive ? [] : layout.structuralTileIDs
@@ -216,9 +221,9 @@ final class MainWindowContainerView: NSView {
     /// on the along-axis (proximity to dock edge in that direction is the
     /// whole point of the cosine falloff), only the cross-axis fringe.
     private func cursorIsAtChromeFringe(_ point: CGPoint, hostingSize: CGSize) -> Bool {
-        let chromeSize = DockLayoutService.shared.chromeSize
+        let chromeSize = layout.chromeSize
         guard chromeSize.width > 0, chromeSize.height > 0 else { return true }
-        switch DockLayoutService.shared.position {
+        switch layout.position {
         case .bottom:
             return point.y >= hostingSize.height - chromeSize.height
         case .top:
@@ -249,7 +254,7 @@ final class MainWindow: NSPanel {
 
     override var level: NSWindow.Level { get { .mainMenu } set {} }
 
-    private enum VisibilityState {
+    private nonisolated enum VisibilityState {
         case visible
         case hidden
     }
@@ -260,7 +265,10 @@ final class MainWindow: NSPanel {
     private let dockSettings = DockSettingsService.shared
     private let preferences = DockyPreferences.shared
     private let doca = DocaPreferences.shared
-    private let layout = DockLayoutService.shared
+    let layout: DockLayoutService
+    /// The display this dock is tied to when it is one of several. Nil for
+    /// the primary dock.
+    private let mirroredDisplay: String?
     private let tileStore = TileStore.shared
     private let editMode = DockEditModeService.shared
     private let minimumWidth: CGFloat = 120
@@ -293,7 +301,7 @@ final class MainWindow: NSPanel {
     /// onto a neighboring display.
     private var fadesWhenHidden = false
     private var isParked = false
-    private var lastCompanionFrame: CGRect?
+    private var lastAnchors: [CGRect?] = []
 
     /// Posted when the visible part of a dock moves or changes size, which
     /// can happen without its window changing.
@@ -348,7 +356,7 @@ final class MainWindow: NSPanel {
         // A window edge must not land on the chrome's border.
         let gap: CGFloat = 4
         let strip: CGRect
-        switch layout.position {
+        switch layout.snapshot.position {
         case .bottom:
             let minY = frame.minY - edgeGap
             strip = CGRect(x: frame.minX, y: minY, width: frame.width, height: chrome.minY + chrome.height.rounded(.up) + gap - minY)
@@ -365,10 +373,10 @@ final class MainWindow: NSPanel {
             let minX = chrome.maxX - chrome.width.rounded(.up) - gap
             strip = CGRect(x: minX, y: frame.minY, width: frame.maxX + edgeGap - minX, height: frame.height)
         }
-        return (strip, layout.position)
+        return (strip, layout.snapshot.position)
     }
 
-    var position: DockEdge { layout.position }
+    var position: DockEdge { layout.snapshot.position }
 
     /// Every dock whose window or visible part moved, resized or changed
     /// display.
@@ -391,10 +399,10 @@ final class MainWindow: NSPanel {
     /// they clear magnified icons, and only as long as the dock itself when it
     /// is not centered on its edge.
     var companionFrame: CGRect {
-        guard layout.alignment != .center || doca.isFloating, let chrome = chromeScreenFrame() else {
+        guard layout.snapshot.alignment != .center || doca.isFloating, let chrome = chromeScreenFrame() else {
             return frame
         }
-        return layout.position.isVertical
+        return layout.snapshot.position.isVertical
             ? CGRect(x: frame.minX, y: chrome.minY, width: frame.width, height: chrome.height)
             : CGRect(x: chrome.minX, y: frame.minY, width: chrome.width, height: frame.height)
     }
@@ -402,9 +410,9 @@ final class MainWindow: NSPanel {
     /// How far the dock's window reaches into the display from its edge,
     /// whether it is currently shown or hidden.
     var depthFromScreenEdge: CGFloat {
-        let size = layout.position.isVertical ? frame.width : frame.height
+        let size = layout.snapshot.position.isVertical ? frame.width : frame.height
         guard doca.isFloating, let screenFrame = screen?.frame else { return size + edgeGap }
-        return switch layout.position {
+        return switch layout.snapshot.position {
         case .bottom: frame.maxY - screenFrame.minY
         case .top: screenFrame.maxY - frame.minY
         case .left: frame.maxX - screenFrame.minX
@@ -421,7 +429,7 @@ final class MainWindow: NSPanel {
     /// other side. Overlays that need to align to chrome edges read this.
     func chromeScreenFrame() -> CGRect? {
         if let floatingChromeFrame { return floatingChromeFrame }
-        let chromeSize = layout.chromeSize
+        let chromeSize = layout.snapshot.chromeSize
         guard chromeSize.width > 0, chromeSize.height > 0 else { return nil }
         let bounds = restFrame
         let size = CGSize(
@@ -432,14 +440,16 @@ final class MainWindow: NSPanel {
             size: size,
             screen: bounds,
             visible: bounds,
-            edge: layout.position,
-            alignment: layout.alignment,
+            edge: layout.snapshot.position,
+            alignment: layout.snapshot.alignment,
             edgeDistance: 0
         )
         return CGRect(origin: origin, size: size)
     }
 
     override init(contentRect: NSRect, styleMask style: NSWindow.StyleMask, backing backingStoreType: NSWindow.BackingStoreType, defer flag: Bool) {
+        layout = .shared
+        mirroredDisplay = nil
         visibilityState = DockyPreferences.shared.autohidesWindow ? .hidden : .visible
         // Force `.nonactivatingPanel` regardless of what the XIB hands us so
         // tile clicks never bring Docky to the foreground. Other bits stay
@@ -453,6 +463,42 @@ final class MainWindow: NSPanel {
         performSetupIfNeeded()
     }
 
+    /// An additional dock, showing the same tiles on another display. Set up
+    /// the way MainWindow.xib sets up the primary one.
+    init(mirroring display: String) {
+        layout = DockLayoutService(mirroredDisplay: display)
+        mirroredDisplay = display
+        visibilityState = DockyPreferences.shared.autohidesWindow ? .hidden : .visible
+        super.init(
+            contentRect: CGRect(x: 0, y: 0, width: 480, height: 270),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        isReleasedWhenClosed = false
+        isRestorable = false
+        hidesOnDeactivate = false
+        hasShadow = false
+        tabbingMode = .disallowed
+        performSetupIfNeeded()
+
+        let container = MainWindowContainerView(layout: layout)
+        container.wantsLayer = true
+        contentView = container
+        applyCurrentFrame(animated: false)
+    }
+
+    /// Takes an additional dock off screen for good.
+    func tearDown() {
+        cancellables.removeAll()
+        hideWorkItem?.cancel()
+        fullscreenRecheckWorkItem?.cancel()
+        fullscreenRevealWorkItem?.cancel()
+        removePointerMonitors()
+        contentView = nil
+        close()
+    }
+
     override func awakeFromNib() {
         super.awakeFromNib()
         applyCurrentFrame(animated: false)
@@ -461,6 +507,7 @@ final class MainWindow: NSPanel {
     private func performSetupIfNeeded() {
         guard !hasCompletedSetup else { return }
         hasCompletedSetup = true
+        layout.window = self
 
         backgroundColor = .clear
         isOpaque = false
@@ -492,18 +539,17 @@ final class MainWindow: NSPanel {
     deinit {
         fullscreenRecheckWorkItem?.cancel()
         fullscreenRevealWorkItem?.cancel()
-        if let globalPointerMonitor {
-            NSEvent.removeMonitor(globalPointerMonitor)
+        removePointerMonitors()
+    }
+
+    private func removePointerMonitors() {
+        for monitor in [globalPointerMonitor, localPointerMonitor, globalDragRevealMonitor, localDragRevealMonitor] {
+            if let monitor { NSEvent.removeMonitor(monitor) }
         }
-        if let localPointerMonitor {
-            NSEvent.removeMonitor(localPointerMonitor)
-        }
-        if let globalDragRevealMonitor {
-            NSEvent.removeMonitor(globalDragRevealMonitor)
-        }
-        if let localDragRevealMonitor {
-            NSEvent.removeMonitor(localDragRevealMonitor)
-        }
+        globalPointerMonitor = nil
+        localPointerMonitor = nil
+        globalDragRevealMonitor = nil
+        localDragRevealMonitor = nil
     }
 
     override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
@@ -554,6 +600,7 @@ final class MainWindow: NSPanel {
             _ = doca.dockEdgeDistance
             _ = doca.isFloating
             _ = doca.floatingPositions
+            _ = doca.showsOnAllDisplays
             _ = dockSettings.orientation
             _ = dockSettings.tileSize
             _ = dockSettings.largeSize
@@ -644,6 +691,7 @@ final class MainWindow: NSPanel {
 
         observeChanges { [weak self] in
             _ = DockyPreferences.shared.windowDisplayTarget
+            _ = DocaPreferences.shared.showsOnAllDisplays
             self?.lastPointerScreenFrame = nil
             self?.updatePointerScreenMonitoring()
             self?.updateFullscreenStateAndApply(animated: true)
@@ -701,7 +749,7 @@ final class MainWindow: NSPanel {
             self.localPointerMonitor = nil
         }
 
-        guard preferences.windowDisplayTarget == .displayContainingPointer else { return }
+        guard followsPointer else { return }
 
         let pointerEvents: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
         if PermissionsService.shared.accessibility == .granted {
@@ -751,7 +799,7 @@ final class MainWindow: NSPanel {
     }
 
     private func handlePointerScreenChangeIfNeeded() {
-        guard preferences.windowDisplayTarget == .displayContainingPointer else { return }
+        guard followsPointer else { return }
         let nextScreenFrame = targetScreen()?.frame
         guard nextScreenFrame != lastPointerScreenFrame else { return }
         lastPointerScreenFrame = nextScreenFrame
@@ -829,7 +877,7 @@ final class MainWindow: NSPanel {
     private var edgeGapZone: CGRect {
         guard edgeGap > 0, !doca.isFloating, let chrome = chromeScreenFrame() else { return .null }
         let gap = edgeGap + 1
-        return switch layout.position {
+        return switch layout.snapshot.position {
         case .bottom: CGRect(x: chrome.minX, y: chrome.minY - gap, width: chrome.width, height: gap)
         case .top: CGRect(x: chrome.minX, y: chrome.maxY, width: chrome.width, height: gap)
         case .left: CGRect(x: chrome.minX - gap, y: chrome.minY, width: gap, height: chrome.height)
@@ -911,6 +959,9 @@ final class MainWindow: NSPanel {
     private func applyCurrentFrame(animated: Bool, duration: TimeInterval?) {
         // The pointer owns the frame during a drag; it is applied at the end.
         guard !isDraggingFloatingDock else { return }
+        // Its display is gone, and the coordinator is about to remove it.
+        // Falling back to another display would put two docks there.
+        if mirroredDisplay != nil, targetScreen() == nil { return }
 
         let resolvedScreen = targetScreen() ?? screen ?? NSScreen.main
         let screenBounds = resolvedScreen?.frame ?? .zero
@@ -1080,7 +1131,7 @@ final class MainWindow: NSPanel {
         )
         if isFloating {
             applyFloatingFrame(
-                chromeSize: layout.chromeSize,
+                chromeSize: layout.snapshot.chromeSize,
                 magnificationHeadroom: magnificationHeadroom,
                 preferredEdge: position,
                 screen: resolvedScreen,
@@ -1153,8 +1204,8 @@ final class MainWindow: NSPanel {
         usableBounds: CGRect
     ) {
         let screenBounds = screen?.frame ?? usableBounds
-        let savedCenter = screen?.displayUUID
-            .flatMap { doca.floatingPositions[$0] }
+        let savedCenter = screen
+            .flatMap { doca.floatingPositions[$0.displayUUID] }
             .map { DockPlacement.absolute($0, in: screenBounds) }
         let wantedOrigin = savedCenter.map {
             CGPoint(x: $0.x - chromeSize.width / 2, y: $0.y - chromeSize.height / 2)
@@ -1175,9 +1226,10 @@ final class MainWindow: NSPanel {
             isVertical: preferredEdge.isVertical,
             in: usableBounds
         )
-        // The influence radius is 2.5 tiles, so the icons of a magnified dock
-        // add up to about 2.5 times what the largest one gains.
-        let maximumGrowth = magnificationHeadroom * 2.6
+        // The influence radius is 2.5 tiles, so magnified icons add up to about
+        // 2.3 times what the largest one gains. Wide widgets grow by their
+        // whole width, so leave room for one of those too.
+        let maximumGrowth = magnificationHeadroom * 4.5
         layout.setArrangement(
             position: position,
             alignment: .center,
@@ -1253,13 +1305,13 @@ final class MainWindow: NSPanel {
             trailing: restFrameInsets.trailing
         )
         applyFrame(frame, animated: animated, duration: duration)
-        notifyIfCompanionFrameChanged()
+        notifyIfChromeChanged()
     }
 
-    private func notifyIfCompanionFrameChanged() {
-        let companionFrame = self.companionFrame
-        guard companionFrame != lastCompanionFrame else { return }
-        lastCompanionFrame = companionFrame
+    private func notifyIfChromeChanged() {
+        let anchors = [companionFrame, chromeScreenFrame()]
+        guard anchors != lastAnchors else { return }
+        lastAnchors = anchors
         NotificationCenter.default.post(name: Self.chromeDidChangeNotification, object: self)
     }
 
@@ -1349,7 +1401,7 @@ final class MainWindow: NSPanel {
             if !isDraggingFloatingDock {
                 guard hypot(offset.x, offset.y) >= 3 else { continue }
                 isDraggingFloatingDock = true
-                DockMagnificationService.shared.clearPointer()
+                layout.magnification.clearPointer()
             }
 
             display = targetScreen()
@@ -1364,7 +1416,7 @@ final class MainWindow: NSPanel {
                 y: frame.minY + origin.y - chrome.minY
             ))
             floatingChromeFrame = CGRect(origin: origin, size: chrome.size)
-            notifyIfCompanionFrameChanged()
+            notifyIfChromeChanged()
         }
         endInteraction()
 
@@ -1375,8 +1427,8 @@ final class MainWindow: NSPanel {
             return
         }
         isDraggingFloatingDock = false
-        if let display, let uuid = display.displayUUID, let chrome = floatingChromeFrame {
-            doca.floatingPositions[uuid] = DockPlacement.relative(
+        if let display, let chrome = floatingChromeFrame {
+            doca.floatingPositions[display.displayUUID] = DockPlacement.relative(
                 CGPoint(x: chrome.midX, y: chrome.midY),
                 to: display.frame
             )
@@ -1472,7 +1524,20 @@ final class MainWindow: NSPanel {
         return CGSize(width: displayedAxisLength, height: contentSize.height)
     }
 
+    /// With a dock on every display there is nothing to follow.
+    private var followsPointer: Bool {
+        mirroredDisplay == nil
+            && !doca.showsOnAllDisplays
+            && preferences.windowDisplayTarget == .displayContainingPointer
+    }
+
     private func targetScreen() -> NSScreen? {
+        if let mirroredDisplay {
+            return NSScreen.screens.first { $0.displayUUID == mirroredDisplay }
+        }
+        if doca.showsOnAllDisplays {
+            return NSScreen.screens.first ?? NSScreen.main
+        }
         switch preferences.windowDisplayTarget {
         case .primaryDisplay:
             return NSScreen.screens.first ?? NSScreen.main
@@ -1525,7 +1590,7 @@ final class MainWindow: NSPanel {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let frame = screen.frame
         let visibleFrame = screen.visibleFrame
-        let dockSide = layout.position
+        let dockSide = layout.snapshot.position
         var fullscreenCandidate = false
         var foundMaximized = false
         var fullscreenCandidatePIDs = Set<pid_t>()

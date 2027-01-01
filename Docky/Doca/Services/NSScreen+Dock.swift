@@ -8,12 +8,13 @@ import ColorSync
 
 extension NSScreen {
     /// Identifies the physical display. Unlike the display ID, it survives a
-    /// restart and plugging the display into another port.
-    var displayUUID: String? {
+    /// restart and plugging the display into another port. Falls back to the
+    /// display ID for a display that reports no UUID.
+    var displayUUID: String {
         let key = NSDeviceDescriptionKey("NSScreenNumber")
-        guard let displayID = (deviceDescription[key] as? NSNumber)?.uint32Value,
-              let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue() else {
-            return nil
+        let displayID = (deviceDescription[key] as? NSNumber)?.uint32Value ?? 0
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue() else {
+            return "display-\(displayID)"
         }
         return CFUUIDCreateString(nil, uuid) as String
     }
