@@ -42,4 +42,12 @@ struct TooltipPlacementTests {
             #expect(Self.screen.contains(frame))
         }
     }
+
+    /// A tile that opens or closes is drawn smaller than it is.
+    @Test func aTileThatIsOpeningOrClosingHasNoLabel() {
+        let size = CGSize(width: 64, height: 72)
+        #expect(TooltipPlacement.isFullSize(CGRect(x: 1800, y: -200, width: 64, height: 72), of: size))
+        #expect(!TooltipPlacement.isFullSize(CGRect(x: 1816, y: -182, width: 32, height: 36), of: size))
+        #expect(!TooltipPlacement.isFullSize(CGRect(x: 1831, y: -164, width: 0.6, height: 0.7), of: size))
+    }
 }

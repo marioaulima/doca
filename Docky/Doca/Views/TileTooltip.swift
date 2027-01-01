@@ -4,6 +4,7 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 
 /// The one label panel every dock tile shares.
@@ -21,8 +22,11 @@ final class TileTooltipController {
     private let host = NSHostingController(rootView: TileTooltipLabel(title: ""))
     private let panel: Panel
     private weak var anchor: NSView?
+    private var edge = DockEdge.bottom
     private var title = ""
     private var size = CGSize.zero
+    /// The anchor's window moving, which the anchor itself does not notice.
+    private var windowMoves: AnyCancellable?
 
     private init() {
         panel = Panel(
@@ -44,15 +48,36 @@ final class TileTooltipController {
     }
 
     /// Shows the label beside `anchor`, or moves it there from another tile.
+    /// From then on it follows the anchor.
     func show(_ newTitle: String, beside anchor: NSView, edge: DockEdge) {
-        guard let window = anchor.window, let screen = window.screen ?? NSScreen.main else { return }
+        guard let window = anchor.window else { return }
+        if self.anchor?.window !== window {
+            windowMoves = NotificationCenter.default
+                .publisher(for: NSWindow.didMoveNotification, object: window)
+                .sink { [weak self] _ in self?.update() }
+        }
         self.anchor = anchor
+        self.edge = edge
         if newTitle != title {
             title = newTitle
             host.rootView = TileTooltipLabel(title: newTitle)
             size = host.sizeThatFits(in: CGSize(width: TooltipPlacement.maximumWidth, height: 100))
         }
+        update()
+    }
+
+    /// Puts the label beside its tile as the tile is on screen right now. Takes
+    /// it away while there is no tile to point at: one that opens or closes, or
+    /// a dock that is on its way in or out.
+    func update() {
+        guard let anchor, let window = anchor.window else { return }
         let tile = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+        guard (window as? MainWindow)?.isInPlace != false,
+              TooltipPlacement.isFullSize(tile, of: anchor.bounds.size),
+              let screen = window.screen ?? NSScreen.main else {
+            if panel.isVisible { panel.orderOut(nil) }
+            return
+        }
         let frame = TooltipPlacement.frame(size: size, tile: tile, edge: edge, screen: screen.frame)
         if panel.frame != frame { panel.setFrame(frame, display: false) }
         if !panel.isVisible {
@@ -61,11 +86,18 @@ final class TileTooltipController {
         }
     }
 
+    /// The tile under the label has a new frame. SwiftUI says so before it
+    /// moves the view there.
+    func tileDidMove() {
+        DispatchQueue.main.async { [self] in update() }
+    }
+
     /// Hides the label unless another tile took it over in the same pass, so
     /// it glides from tile to tile without blinking.
     func hide(from anchor: NSView) {
         guard self.anchor === anchor else { return }
         self.anchor = nil
+        windowMoves = nil
         DispatchQueue.main.async { [self] in
             if self.anchor == nil { panel.orderOut(nil) }
         }
@@ -92,8 +124,6 @@ struct TileTooltipPresenter: NSViewRepresentable {
     let title: String
     let isPresented: Bool
     let edge: DockEdge
-    /// Changes as magnification resizes the tile, so the label follows it.
-    let tileSize: CGFloat
 
     final class AnchorView: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }

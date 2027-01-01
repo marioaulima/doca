@@ -63,6 +63,12 @@ struct SearchWidgetTileView: View {
                 }
             }
         }
+        .onDisappear {
+            // Nobody reports the lost focus, and the dock stays out for it.
+            guard isFieldFocused else { return }
+            MainWindow.allowsKeyWindow = false
+            dockLayout.window?.resignKey()
+        }
     }
 
     @ViewBuilder

@@ -84,20 +84,30 @@ final class ProfileSwitcherWindowController: NSWindowController {
         window.collectionBehavior = preferences.windowSpaceBehavior
             .collectionBehavior(includesFullScreenAuxiliary: true)
         window.alphaValue = mainWindow.alphaValue
-        window.ignoresMouseEvents = false
         updateRootViewAndFrame()
         applyStripVisibility(force: true)
 
         alphaObservation = mainWindow.observe(\.alphaValue, options: [.initial, .new]) { [weak self] _, change in
             guard let self, let newAlpha = change.newValue else { return }
             self.window?.alphaValue = newAlpha
-            // When the dock is hidden (alpha ≈ 0) the switcher shouldn't
-            // be reachable either, so stop hit-testing it. The strip's
-            // own visibility gate (profile count / preference) wins on
-            // top of this in `applyStripVisibility`.
-            guard self.isStripVisible else { return }
-            self.window?.ignoresMouseEvents = newAlpha < 0.05
+            self.updateMouseHandling()
         }
+
+        observeChanges { [weak self] in
+            _ = self?.mainWindow?.visibility.isShown
+            self?.updateMouseHandling()
+        }
+        .store(in: &cancellables)
+    }
+
+    /// Nobody can reach the switcher while the dock is hidden. The strip still
+    /// sticks out past the display edge then, and a pointer on it would bring
+    /// the dock out, lose the strip as it moves along, and hide the dock again.
+    private func updateMouseHandling() {
+        guard let window, let mainWindow else { return }
+        window.ignoresMouseEvents = !isStripVisible
+            || !mainWindow.visibility.isShown
+            || mainWindow.alphaValue < 0.05
     }
 
     /// Recomputes whether the companion window should be on-screen at
@@ -116,12 +126,11 @@ final class ProfileSwitcherWindowController: NSWindowController {
         isStripVisible = visible
         // The dock must not leave while the pointer is on its way to the strip.
         mainWindow?.hoverCompanion = visible ? window : nil
+        updateMouseHandling()
         if visible {
             updateRootViewAndFrame()
-            window.ignoresMouseEvents = (mainWindow?.alphaValue ?? 1) < 0.05
             window.orderFront(nil)
         } else {
-            window.ignoresMouseEvents = true
             window.orderOut(nil)
             // Drop the interaction hold so the dock can autohide if the
             // strip was active when it disappeared.

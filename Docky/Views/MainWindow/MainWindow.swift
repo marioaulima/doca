@@ -344,7 +344,12 @@ final class MainWindow: NSPanel {
     /// as the profile switcher.
     weak var hoverCompanion: NSWindow?
     private var activeInteractionCount = 0
-    private var visibilityState: VisibilityState
+    private var visibilityState: VisibilityState {
+        didSet { visibility.isShown = visibilityState == .visible }
+    }
+    let visibility = DockVisibility()
+    /// Whether the dock is coming in and not there yet.
+    private var isArriving = false
     private var hasCompletedSetup = false
     private var hasResolvedInitialFrame = false
     private var lastPointerScreenFrame: CGRect?
@@ -352,6 +357,7 @@ final class MainWindow: NSPanel {
     private var isMaximizedActiveOnTargetScreen = false
     /// Gap between the dock's window and the display edge it hangs from.
     private var edgeGap: CGFloat = 0
+    private var headroom = DockHeadroom(tileSize: 0, magnifiedSize: nil)
     /// The visible part of a floating dock. Nil while it is docked.
     private var floatingChromeFrame: CGRect?
     private var isDraggingFloatingDock = false
@@ -457,16 +463,32 @@ final class MainWindow: NSPanel {
         .eraseToAnyPublisher()
     }
 
-    /// Anchor for windows that sit beside the dock. As deep as the window, so
-    /// they clear magnified icons, and only as long as the dock itself when it
-    /// is not centered on its edge.
+    /// The window's frame without the room for icons that hop.
+    var frameWithoutHop: CGRect {
+        headroom.withoutHop(frame, edge: layout.snapshot.position)
+    }
+
+    /// Anchor for windows that sit beside the dock. Deep enough to clear
+    /// magnified icons, and only as long as the dock itself when it is not
+    /// centered on its edge.
     var companionFrame: CGRect {
+        let frame = frameWithoutHop
         guard layout.snapshot.alignment != .center || doca.isFloating, let chrome = chromeScreenFrame() else {
             return frame
         }
         return layout.snapshot.position.isVertical
             ? CGRect(x: frame.minX, y: chrome.minY, width: frame.width, height: chrome.height)
             : CGRect(x: chrome.minX, y: frame.minY, width: chrome.width, height: frame.height)
+    }
+
+    /// Whether the tiles are where they stay, and not still sliding in or
+    /// already on their way out.
+    var isInPlace: Bool {
+        guard visibilityState == .visible else { return false }
+        guard isArriving else { return true }
+        // Without a target it has only been put where the slide will start.
+        guard let target = slide.target else { return false }
+        return DockSlideMotion.hasArrived(frame, at: target)
     }
 
     /// How far the dock's window reaches into the display from its edge,
@@ -594,6 +616,7 @@ final class MainWindow: NSPanel {
         if isContentOverlapActive {
             visibilityState = shouldRemainVisible ? .visible : .hidden
         }
+        visibility.isShown = visibilityState == .visible
         // After the overlap state is known: launching hidden behind a
         // maximized or fullscreen window needs the reveal monitor even
         // with autohide off.
@@ -1058,6 +1081,13 @@ final class MainWindow: NSPanel {
             || (wasPressed && NSEvent.pressedMouseButtons & 1 != 0)
             || editMode.isActive
             || DockDragService.shared.kind != nil
+            // The Search widget is being typed in.
+            || (isKeyWindow && Self.allowsKeyWindow)
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        scheduleHideIfNeeded()
     }
 
     private func setVisibility(_ state: VisibilityState, animated: Bool) {
@@ -1076,7 +1106,9 @@ final class MainWindow: NSPanel {
         guard visibilityState != state else { return }
 
         visibilityState = state
+        isArriving = state == .visible
         applyCurrentFrame(animated: animated)
+        TileTooltipController.shared.update()
     }
 
     private func applyCurrentFrame(animated: Bool) {
@@ -1231,18 +1263,13 @@ final class MainWindow: NSPanel {
         // size is the UNscaled `largeSize` even when overflow has shrunk
         // the resting tiles, so headroom is measured from the scaled
         // chrome height up to that fixed peak.
-        let scaledBaseTileSize = dockSettings.tileSize * contentScale
-        let magnificationHeadroom: CGFloat = (
-            dockSettings.magnification && dockSettings.largeSize > scaledBaseTileSize
+        headroom = DockHeadroom(
+            tileSize: scaledTileSize,
+            magnifiedSize: dockSettings.magnification ? dockSettings.largeSize : nil
         )
-            ? dockSettings.largeSize - scaledBaseTileSize
-            : 0
-        let windowContentSize: CGSize = {
-            guard magnificationHeadroom > 0 else { return displayedContentSize }
-            return position.isVertical
-                ? CGSize(width: displayedContentSize.width + magnificationHeadroom, height: displayedContentSize.height)
-                : CGSize(width: displayedContentSize.width, height: displayedContentSize.height + magnificationHeadroom)
-        }()
+        let windowContentSize = position.isVertical
+            ? CGSize(width: displayedContentSize.width + headroom.depth, height: displayedContentSize.height)
+            : CGSize(width: displayedContentSize.width, height: displayedContentSize.height + headroom.depth)
         let width = displayedWindowWidth(
             for: windowContentSize,
             displayedAxisLength: displayedAxisLength,
@@ -1259,7 +1286,6 @@ final class MainWindow: NSPanel {
         if isFloating {
             applyFloatingFrame(
                 chromeSize: layout.snapshot.chromeSize,
-                magnificationHeadroom: magnificationHeadroom,
                 preferredEdge: position,
                 screen: resolvedScreen,
                 usableBounds: usableBounds
@@ -1308,7 +1334,7 @@ final class MainWindow: NSPanel {
         // overflows. Magnified icons near the ends would then be cut off by
         // the window. Stretch the window to the whole edge and let the view
         // pad itself back to the resting spot.
-        let extendsAlongAxis = magnificationHeadroom > 0 && !fullAxis
+        let extendsAlongAxis = headroom.magnification > 0 && !fullAxis
         let frame: CGRect
         if !extendsAlongAxis {
             frame = restFrame
@@ -1322,7 +1348,7 @@ final class MainWindow: NSPanel {
                 ? CGPoint(x: hiddenOrigin.x, y: frame.minY)
                 : CGPoint(x: frame.minX, y: hiddenOrigin.y),
             edge: position,
-            emptyDepth: magnificationHeadroom
+            emptyDepth: headroom.depth
         )
         applyFrame(
             frame,
@@ -1339,7 +1365,6 @@ final class MainWindow: NSPanel {
     /// the inward edge for magnified icons.
     private func applyFloatingFrame(
         chromeSize: CGSize,
-        magnificationHeadroom: CGFloat,
         preferredEdge: DockEdge,
         screen: NSScreen?,
         usableBounds: CGRect
@@ -1370,7 +1395,7 @@ final class MainWindow: NSPanel {
         // The influence radius is 2.5 tiles, so magnified icons add up to about
         // 2.3 times what the largest one gains. Wide widgets grow by their
         // whole width, so leave room for one of those too.
-        let maximumGrowth = magnificationHeadroom * 4.5
+        let maximumGrowth = headroom.magnification * 4.5
         layout.setArrangement(
             position: position,
             alignment: .center,
@@ -1390,14 +1415,14 @@ final class MainWindow: NSPanel {
             rest.size.height += preferences.effectiveWindowContentInsetTop + preferences.effectiveWindowContentInsetBottom
         }
         switch position {
-        case .bottom: rest.size.height += magnificationHeadroom
+        case .bottom: rest.size.height += headroom.depth
         case .top:
-            rest.origin.y -= magnificationHeadroom
-            rest.size.height += magnificationHeadroom
-        case .left: rest.size.width += magnificationHeadroom
+            rest.origin.y -= headroom.depth
+            rest.size.height += headroom.depth
+        case .left: rest.size.width += headroom.depth
         case .right:
-            rest.origin.x -= magnificationHeadroom
-            rest.size.width += magnificationHeadroom
+            rest.origin.x -= headroom.depth
+            rest.size.width += headroom.depth
         }
 
         edgeGap = 0
@@ -1525,11 +1550,15 @@ final class MainWindow: NSPanel {
     /// Puts the dock where it belongs right away, and ends any slide.
     private func settle(at frame: CGRect, alpha: CGFloat) {
         slide.cancel()
+        isArriving = false
         place(frame)
         if alphaValue != alpha { alphaValue = alpha }
         isOutOfSight = visibilityState == .hidden
         isParked = false
         if isOutOfSight, fadesWhenHidden { park() }
+        // The last step of a slide can be a jump. The label heard of that move
+        // while the dock was still arriving, and hears of no other.
+        TileTooltipController.shared.update()
     }
 
     /// Moves a faded-out dock past every display. Left where it is, the

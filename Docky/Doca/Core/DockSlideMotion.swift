@@ -122,6 +122,12 @@ nonisolated struct DockSlideMotion: Equatable, Sendable {
         return startAlpha + (targetAlpha - startAlpha) * progress(at: elapsed)
     }
 
+    /// Whether a window is where its slide ends, as far as anybody can see:
+    /// the last point takes a fifth of the time.
+    static func hasArrived(_ frame: CGRect, at target: CGRect) -> Bool {
+        abs(frame.minX - target.minX) <= 1 && abs(frame.minY - target.minY) <= 1
+    }
+
     // MARK: Retargeting
 
     func heads(to frame: CGRect, alpha: CGFloat) -> Bool {
