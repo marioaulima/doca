@@ -446,10 +446,7 @@ final class ClickThroughHostingView: NSHostingView<MainWindowView> {
                     return true
                 }
                 guard let index = destinationIndex else { return false }
-                TileStore.shared.insertTrailingItem(
-                    .folder(url: url, displayName: tile.displayName),
-                    at: index
-                )
+                TileStore.shared.insertTrailingFolder(url: url, displayName: tile.displayName, at: index)
                 return true
             case .document(let urls):
                 guard let targetTileID,
