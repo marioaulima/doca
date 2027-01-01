@@ -6,6 +6,7 @@
 import CoreGraphics
 import Foundation
 import Observation
+import QuartzCore
 import SwiftUI
 
 enum DockDividerPositionClass {
@@ -22,15 +23,21 @@ final class DockLayoutService {
     static let shared = DockLayoutService()
 
     /// The dock this layout belongs to.
-    @ObservationIgnored weak var window: MainWindow?
+    @ObservationIgnored weak var window: MainWindow? {
+        didSet { tileMotion.window = window }
+    }
     /// Tells this dock's tiles apart from the same tiles on other docks.
     @ObservationIgnored private let sourcePrefix: String
 
     @ObservationIgnored let magnification = DockMagnificationService()
     @ObservationIgnored let chromeMetrics = DockChromeMetricsService()
     @ObservationIgnored let tileMagnification: TileMagnificationState
+    @ObservationIgnored let tileMotion = TileMotionState()
 
     private(set) var contentScale: CGFloat = 1
+    @ObservationIgnored private var scaleGlide: (from: CGFloat, to: CGFloat, start: TimeInterval)?
+    @ObservationIgnored private var scaledTileCount: Int?
+    @ObservationIgnored private var drawnRow: CGRect?
     private(set) var compactsWidgetsForOverflow = false
     private(set) var chromeSize: CGSize = .zero
     private(set) var tileCanvasFrame: CGRect = .zero
@@ -61,9 +68,13 @@ final class DockLayoutService {
     ///   the primary one.
     init(mirroredDisplay: String? = nil) {
         sourcePrefix = mirroredDisplay.map { $0 + "|" } ?? ""
-        tileMagnification = TileMagnificationState(pointer: magnification, chromeMetrics: chromeMetrics)
+        tileMagnification = TileMagnificationState(pointer: magnification, motion: tileMotion)
         position = DockyPreferences.shared.windowPosition
             .resolved(systemOrientation: DockSettingsService.shared.orientation)
+        tileMotion.onFrame = { [weak self] now in
+            self?.stepScale(at: now)
+            self?.tileMagnification.resolve()
+        }
     }
 
     /// Identifies a tile as the source of a preview, a panel or a press.
@@ -99,8 +110,34 @@ final class DockLayoutService {
 
     func setContentScale(_ scale: CGFloat) {
         let clampedScale = min(max(scale, 0), 1)
-        guard abs(_contentScale - clampedScale) > 0.0001 else { return }
-        contentScale = clampedScale
+        // A crowded dock resizes every tile when one comes or goes. That has
+        // to take as long as the tile does. Changes from Settings or from the
+        // display apply at once.
+        let tileCount = TileStore.shared.tiles.count + (DockDragService.shared.kind == nil ? 0 : 1)
+        let isTileChange = scaledTileCount != nil && scaledTileCount != tileCount
+        scaledTileCount = tileCount
+        guard abs((scaleGlide?.to ?? _contentScale) - clampedScale) > 0.0001 else { return }
+        guard isTileChange, TileMotionState.isAnimated else {
+            scaleGlide = nil
+            contentScale = clampedScale
+            return
+        }
+        scaleGlide = (_contentScale, clampedScale, CACurrentMediaTime())
+        tileMotion.run()
+    }
+
+    private func stepScale(at now: TimeInterval) {
+        guard let glide = scaleGlide else { return }
+        let progress = min(max((now - glide.start) / TileListMotion.duration, 0), 1)
+        if progress >= 1 { scaleGlide = nil }
+        contentScale = glide.from + (glide.to - glide.from) * progress * progress * (3 - 2 * progress)
+    }
+
+    /// Whether the tiles are shrunk to fit, so the row fills the dock's edge.
+    /// While the scale changes, that is only so if it holds at both ends.
+    var isShrunkToFit: Bool {
+        if let scaleGlide { return max(scaleGlide.from, scaleGlide.to) < 0.999 && contentScale < 0.999 }
+        return contentScale < 0.999
     }
 
     func setCompactsWidgetsForOverflow(_ compactsWidgetsForOverflow: Bool) {
@@ -113,6 +150,25 @@ final class DockLayoutService {
             return
         }
         chromeSize = size
+        updateChromeMetrics()
+    }
+
+    /// Where the row of tiles, and the dock's background with it, is drawn.
+    func setDrawnRow(_ frame: CGRect) {
+        drawnRow = frame
+        updateChromeMetrics()
+    }
+
+    private func updateChromeMetrics() {
+        guard let drawnRow, !_tileCanvasFrame.isEmpty else { return }
+        let drawn = DockHoverArea.drawn(
+            drawnRow,
+            canvas: _tileCanvasFrame,
+            size: _chromeSize,
+            edge: _position,
+            alignment: _alignment
+        )
+        chromeMetrics.setAlongAxis(growth: drawn.growth, offset: drawn.offset)
     }
 
     func setTileCanvasFrame(_ frame: CGRect) {
@@ -123,6 +179,7 @@ final class DockLayoutService {
             return
         }
         tileCanvasFrame = frame
+        updateChromeMetrics()
     }
 
     func scaled(_ value: CGFloat) -> CGFloat {

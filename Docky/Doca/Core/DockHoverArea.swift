@@ -88,6 +88,25 @@ nonisolated struct DockHoverArea: Equatable, Sendable {
         )
     }
 
+    /// The `growth` and `offset` that make `dockFrame` cover a dock drawn at
+    /// `row` along its axis.
+    static func drawn(
+        _ row: CGRect,
+        canvas: CGRect,
+        size: CGSize,
+        edge: DockEdge,
+        alignment: DockAlignment
+    ) -> (growth: CGFloat, offset: CGFloat) {
+        let (lower, upper) = edge.isVertical ? (row.minY, row.maxY) : (row.minX, row.maxX)
+        let (start, end) = edge.isVertical ? (canvas.minY, canvas.maxY) : (canvas.minX, canvas.maxX)
+        let offset = switch alignment {
+        case .start: lower - start
+        case .center: (lower + upper - start - end) / 2
+        case .end: upper - end
+        }
+        return (upper - lower - (edge.isVertical ? size.height : size.width), offset)
+    }
+
     private static func grown(
         _ rect: CGRect,
         edge: DockEdge,

@@ -10,14 +10,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MainWindowView: View {
-    private let borderWidth: CGFloat = 1
-    private let chromeResizeAnimation: Animation = .easeInOut(duration: 0.18)
-
-    private let dockSettings = DockSettingsService.shared
-    @Bindable private var preferences = DockyPreferences.shared
     let layoutService: DockLayoutService
-    private var magnification: DockMagnificationService { layoutService.magnification }
-    private var chromeMetrics: DockChromeMetricsService { layoutService.chromeMetrics }
 
     init(layout: DockLayoutService) {
         layoutService = layout
@@ -28,48 +21,37 @@ struct MainWindowView: View {
         let _ = Self._printChanges()
         #endif
 
-        let chromeFrameSize = resolvedChromeFrameSize
-        let chromeOffset = resolvedChromeAlongAxisOffset
-        let dockEdge = dockEdgeAlignment
         let isVertical = layoutService.position.isVertical
 
-        // The chrome is a background so it never sizes the layout. A chrome
-        // grown past the dock (magnification on a dock that fills its
-        // edge) would otherwise enlarge the stack it sits in and shift the
-        // tile canvas, throwing off the cursor-to-tile mapping.
         TileContainerView(layout: layoutService)
-            .background(alignment: dockEdge) {
-                chromeBackground()
-                    .frame(width: chromeFrameSize?.width, height: chromeFrameSize?.height)
-                    .offset(x: isVertical ? 0 : chromeOffset, y: isVertical ? chromeOffset : 0)
-                    .allowsHitTesting(true)
-                    // Suppress the implicit easeInOut while magnification is
-                    // tracking the cursor — chrome growth updates per frame
-                    // and a 0.18s tween would visibly lag the pointer. Tile
-                    // add/remove and other resting layout changes still
-                    // animate normally.
-                    .animation(
-                        isTrackingMagnification ? nil : chromeResizeAnimation,
-                        value: chromeFrameSize
-                    )
-            }
-        // Keeps the dock at its resting spot inside a window that extends
-        // past it along the axis (see `alongAxisLeadingInset`).
-        .padding(isVertical ? .top : .leading, layoutService.alongAxisLeadingInset)
-        .padding(isVertical ? .bottom : .trailing, layoutService.alongAxisTrailingInset)
-        .compositingGroup()
-        .docaTone()
-        .environment(\.dockLayout, layoutService)
+            // Keeps the dock at its resting spot inside a window that extends
+            // past it along the axis (see `alongAxisLeadingInset`).
+            .padding(isVertical ? .top : .leading, layoutService.alongAxisLeadingInset)
+            .padding(isVertical ? .bottom : .trailing, layoutService.alongAxisTrailingInset)
+            .compositingGroup()
+            .docaTone()
+            .environment(\.dockLayout, layoutService)
+    }
+}
+
+/// The dock's background. The tile canvas puts it behind the row of tiles and
+/// gives it the row's length, so it grows and shrinks with the tiles instead
+/// of following them on a clock of its own.
+struct DockChromeView: View {
+    private let borderWidth: CGFloat = 1
+
+    private let dockSettings = DockSettingsService.shared
+    @Bindable private var preferences = DockyPreferences.shared
+    private let layoutService: DockLayoutService
+
+    init(layout: DockLayoutService) {
+        layoutService = layout
     }
 
-    private var isTrackingMagnification: Bool {
-        dockSettings.magnification && magnification.isTrackingPointer
+    var body: some View {
+        chromeBackground()
+            .allowsHitTesting(true)
     }
-
-    private var dockEdgeAlignment: Alignment {
-        layoutService.position.contentAlignment(layoutService.alignment)
-    }
-
 
     /// A theme that brings its own dock background keeps it, whatever dock
     /// style is selected.
@@ -216,41 +198,6 @@ struct MainWindowView: View {
     private var maximumCornerRadius: CGFloat {
         let iconHeight = layoutService.scaled(dockSettings.displayTileSize)
         return (iconHeight + layoutService.scaled(preferences.effectiveTileVerticalPadding) * 2) / 2
-    }
-
-    private var resolvedChromeFrameSize: CGSize? {
-        let chromeSize = layoutService.chromeSize
-        guard chromeSize.width > 0, chromeSize.height > 0 else {
-            return nil
-        }
-
-        // Precise per-frame total growth published by `TileContainerView`
-        // as a byproduct of the tile walk it does for the anchor offset.
-        // This naturally handles edge truncation and non-1×1 widgets in
-        // the influence radius — both of which reduce the effective
-        // total below the closed-form constant.
-        let usesFullAxis = preferences.effectiveWindowAxisSizing == .fullAxis
-        let chromeGrowth = chromeMetrics.alongAxisGrowth
-        guard dockSettings.magnification, !usesFullAxis, chromeGrowth > 0 else {
-            return chromeSize
-        }
-
-        let isVertical = layoutService.position.isVertical
-        if isVertical {
-            return CGSize(width: chromeSize.width, height: chromeSize.height + chromeGrowth)
-        }
-        return CGSize(width: chromeSize.width + chromeGrowth, height: chromeSize.height)
-    }
-
-    /// Along-axis shift that keeps the grown chrome over a tile stack that
-    /// magnification has shifted. Applies only while the chrome is growing.
-    private var resolvedChromeAlongAxisOffset: CGFloat {
-        guard dockSettings.magnification,
-              preferences.effectiveWindowAxisSizing != .fullAxis,
-              chromeMetrics.alongAxisGrowth > 0 else {
-            return 0
-        }
-        return chromeMetrics.alongAxisOffset
     }
 
     private var resolvedBackgroundImage: NSImage? {

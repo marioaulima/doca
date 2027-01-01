@@ -169,3 +169,25 @@ struct DockHoverAreaTests {
         #expect(!DockHoverArea(edge: .bottom, dock: .zero).contains(.zero))
     }
 }
+
+extension DockHoverAreaTests {
+    /// The window asks where the dock is drawn by its growth and offset, also
+    /// while a tile opens or closes and the row is not at its final length.
+    @Test(arguments: DockEdge.allCases, [DockAlignment.start, .center, .end])
+    func aMeasuredRowGivesTheDockBack(edge: DockEdge, alignment: DockAlignment) {
+        let canvas = CGRect(x: 20, y: 10, width: 900, height: 700)
+        let size = edge.isVertical ? CGSize(width: 60, height: 400) : CGSize(width: 400, height: 60)
+        for (start, length) in [(200, 453), (230, 347), (20, 400)] as [(CGFloat, CGFloat)] {
+            let row = edge.isVertical
+                ? CGRect(x: 30, y: start, width: 60, height: length)
+                : CGRect(x: start, y: 30, width: length, height: 60)
+            let drawn = DockHoverArea.drawn(row, canvas: canvas, size: size, edge: edge, alignment: alignment)
+            let dock = DockHoverArea.dockFrame(
+                canvas: canvas, size: size, edge: edge, alignment: alignment,
+                growth: drawn.growth, offset: drawn.offset
+            )
+            #expect(abs((edge.isVertical ? dock.minY : dock.minX) - start) < 0.001)
+            #expect(abs((edge.isVertical ? dock.height : dock.width) - length) < 0.001)
+        }
+    }
+}

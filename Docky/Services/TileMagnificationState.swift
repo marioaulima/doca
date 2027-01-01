@@ -31,7 +31,6 @@ final class TileMagnificationState {
     struct Context {
         var canvasOrigin: CGPoint
         var canvasAxisLength: CGFloat
-        var contentAxisLength: CGFloat
         /// How the stack grows, which also says where the canvas aligns it.
         /// Nil when the stack is pinned to the leading edge because it fills
         /// the canvas (a shrunk or compacted dock). Must match the alignment
@@ -47,6 +46,12 @@ final class TileMagnificationState {
         /// Along-axis extent of the item at an index once its icon side is
         /// magnified to the given size.
         var magnifiedExtent: (Int, CGFloat) -> CGFloat
+
+        /// Length of the resting stack, with tiles that are opening or
+        /// closing at their current size.
+        var contentAxisLength: CGFloat {
+            items.reduce(edgePadding * 2 - spacing) { $0 + ($1.restExtent + spacing) * $1.presence }
+        }
     }
 
     /// Shift applied to the whole tile stack so the icon under the cursor
@@ -57,11 +62,11 @@ final class TileMagnificationState {
     @ObservationIgnored private var context: Context?
     @ObservationIgnored private var isResolveScheduled = false
     @ObservationIgnored private let pointer: DockMagnificationService
-    @ObservationIgnored private let chromeMetrics: DockChromeMetricsService
+    @ObservationIgnored private let motion: TileMotionState
 
-    init(pointer: DockMagnificationService, chromeMetrics: DockChromeMetricsService) {
+    init(pointer: DockMagnificationService, motion: TileMotionState) {
         self.pointer = pointer
-        self.chromeMetrics = chromeMetrics
+        self.motion = motion
         pointer.onUpdate = { [weak self] in
             self?.resolve()
         }
@@ -74,6 +79,12 @@ final class TileMagnificationState {
         let slot = TileMagnificationSlot()
         slots[tileID] = slot
         return slot
+    }
+
+    /// Starts the gap a tile leaves at the tile's own size, or it would show at
+    /// its resting size until the next resolve.
+    func copySize(of tileID: String, to gapID: String) {
+        slot(for: gapID).iconSize = slot(for: tileID).iconSize
     }
 
     /// Called while the canvas builds its views, so the resolve is deferred
@@ -90,10 +101,13 @@ final class TileMagnificationState {
         }
     }
 
-    private func resolve() {
-        guard let context, let location = pointer.pointerLocation else {
-            apply(iconSizes: [:], anchorOffset: 0, growth: 0)
+    func resolve() {
+        guard var context, let location = pointer.pointerLocation else {
+            apply(iconSizes: [:], anchorOffset: 0)
             return
+        }
+        for index in context.items.indices {
+            context.items[index].presence = motion.presence(of: context.items[index].id)
         }
 
         // Pointer projected onto the dock axis, relative to the leading edge
@@ -102,7 +116,9 @@ final class TileMagnificationState {
         // cursor first.
         let local = CGPoint(x: location.x - context.canvasOrigin.x, y: location.y - context.canvasOrigin.y)
         let cursorInCanvas = context.isVertical ? local.y : local.x
-        let freeSpace = max(0, context.canvasAxisLength - context.contentAxisLength)
+        // Negative for a moment while a tile leaves a canvas that is only as
+        // long as the dock. The stack then sticks out evenly.
+        let freeSpace = context.canvasAxisLength - context.contentAxisLength
         let leadingGap: CGFloat = switch context.growth {
         case .centered, .bounded: freeSpace / 2
         case .fromTrailing: freeSpace
@@ -119,17 +135,10 @@ final class TileMagnificationState {
 
         // Centered mode skips the anchor shift: the stack's own centering
         // already splits growth across both sides. A leading-pinned stack
-        // is shifted so the icon under the cursor stays put, and the chrome
-        // moves with it: the magnified stack spans [anchor, anchor + rest
-        // length + growth], so its center sits anchor + growth / 2 away
-        // from where it rests.
-        let isCentered = context.growth == .centered
-        let anchorOffset = isCentered ? 0 : cursor - resolved.anchoredMag
+        // is shifted so the icon under the cursor stays put.
         apply(
             iconSizes: resolved.iconSizes.filter { $0.value > context.restIconSize },
-            anchorOffset: anchorOffset,
-            growth: resolved.totalGrowth,
-            chromeOffset: isCentered ? 0 : anchorOffset + resolved.totalGrowth / 2
+            anchorOffset: context.growth == .centered ? 0 : cursor - resolved.anchoredMag
         )
     }
 
@@ -146,8 +155,8 @@ final class TileMagnificationState {
         }
         let resolved = magnifiedLayout(context, around: rest)
 
-        // The canvas already aligns the stack and the chrome to the fixed
-        // end. Only a bounded dock, which the canvas centers, needs a shift.
+        // The canvas already aligns the stack to the fixed end. Only a bounded
+        // dock, which the canvas centers, needs a shift.
         let offset: CGFloat = if case .bounded = growth {
             growth.leadingShift(growth: resolved.totalGrowth) + resolved.totalGrowth / 2
         } else {
@@ -155,9 +164,7 @@ final class TileMagnificationState {
         }
         apply(
             iconSizes: resolved.iconSizes.filter { $0.value > context.restIconSize },
-            anchorOffset: offset,
-            growth: resolved.totalGrowth,
-            chromeOffset: offset
+            anchorOffset: offset
         )
     }
 
@@ -179,12 +186,7 @@ final class TileMagnificationState {
         )
     }
 
-    private func apply(
-        iconSizes: [String: CGFloat],
-        anchorOffset: CGFloat,
-        growth: CGFloat,
-        chromeOffset: CGFloat = 0
-    ) {
+    private func apply(iconSizes: [String: CGFloat], anchorOffset: CGFloat) {
         for (tileID, slot) in slots {
             let iconSize = iconSizes[tileID]
             if slot.iconSize != iconSize {
@@ -194,6 +196,5 @@ final class TileMagnificationState {
         if self.anchorOffset != anchorOffset {
             self.anchorOffset = anchorOffset
         }
-        chromeMetrics.setAlongAxis(growth: growth, offset: chromeOffset)
     }
 }
