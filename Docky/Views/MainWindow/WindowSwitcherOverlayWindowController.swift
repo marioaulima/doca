@@ -70,10 +70,8 @@ final class WindowSwitcherOverlayWindowController: NSWindowController {
     }
 
     private func observeMainWindow() {
-        NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: mainWindow)
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didResizeNotification, object: mainWindow))
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification, object: mainWindow))
-            .receive(on: DispatchQueue.main)
+        MainWindow.geometryChanges
+            .filter { [weak self] in $0 === self?.mainWindow }
             .sink { [weak self] _ in
                 self?.updateFrame()
             }
@@ -88,6 +86,7 @@ final class WindowSwitcherOverlayWindowController: NSWindowController {
             return
         }
 
+        mainWindow = DockWindowsCoordinator.shared.activeDock ?? mainWindow
         updateFrame()
         window.alphaValue = 1
         window.ignoresMouseEvents = false

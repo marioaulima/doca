@@ -29,8 +29,9 @@ final class DocaPreferences {
     var dockEdgeDistance: Double { didSet { store(dockEdgeDistance, .dockEdgeDistance) } }
     var isFloating: Bool { didSet { store(isFloating, .isFloating) } }
     var isFloatingPositionLocked: Bool { didSet { store(isFloatingPositionLocked, .isFloatingPositionLocked) } }
-    /// Origin of the floating dock on each display, keyed by display UUID and
-    /// relative to that display's origin.
+    /// Center of the floating dock on each display, keyed by display UUID and
+    /// relative to that display's origin. The center, not the origin, so the
+    /// dock grows evenly when a tile is added.
     var floatingPositions: [String: CGPoint] {
         didSet { store(try? JSONEncoder().encode(floatingPositions), .floatingPositions) }
     }

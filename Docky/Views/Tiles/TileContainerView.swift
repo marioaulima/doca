@@ -14,11 +14,11 @@ struct TileContainerView: View {
 
     @ObservedObject private var store = TileStore.shared
     private let dockSettings = DockSettingsService.shared
-    @ObservedObject private var layout = DockLayoutService.shared
+    let layout: DockLayoutService
     @Bindable private var preferences = DockyPreferences.shared
     @ObservedObject private var editMode = DockEditModeService.shared
     @ObservedObject private var dockDrag = DockDragService.shared
-    private let magnificationState = TileMagnificationState.shared
+    private var magnificationState: TileMagnificationState { layout.tileMagnification }
 
     @State private var draggedTileID: String?
     @State private var draggedTileOffset: CGFloat = 0
@@ -38,31 +38,41 @@ struct TileContainerView: View {
 
         GeometryReader { proxy in
             overflowWrappedContent(in: proxy)
-            .onPreferenceChange(TileFramePreferenceKey.self) { tileFrames = $0 }
+            .onPreferenceChange(TileFramePreferenceKey.self) { frames in
+                tileFrames = frames
+                layout.tileFrames = frames
+                layout.structuralTileIDs = Set(displayTiles.filter(\.isStructural).map(\.id))
+            }
             .onAppear { layout.setTileCanvasFrame(proxy.frame(in: .global)) }
             .onChange(of: proxy.frame(in: .global)) { frame in
                 layout.setTileCanvasFrame(frame)
             }
             .onChange(of: dockDrag.cursorLocation) { location in
+                guard isDragTarget else { return }
                 updateExternalDragDestinationIndex(at: location)
                 updatePaletteDropDestinationFromCursor(at: location)
             }
             .onChange(of: dockDrag.kind) { kind in
                 if kind == nil {
                     dockDrag.destinationIndex = nil
-                } else {
+                } else if isDragTarget {
                     updateExternalDragDestinationIndex(at: dockDrag.cursorLocation)
                 }
             }
             .onChange(of: editMode.paletteDrag) { paletteDrag in
                 if paletteDrag == nil {
                     editMode.paletteDropDestination = nil
-                } else {
+                } else if isDragTarget {
                     updatePaletteDropDestinationFromCursor(at: dockDrag.cursorLocation)
                 }
             }
             .animation(tileMutationAnimation, value: displayTiles)
         }
+    }
+
+    /// Whether the drag's cursor location is in this dock's coordinates.
+    private var isDragTarget: Bool {
+        dockDrag.targetLayout === layout
     }
 
     @ViewBuilder
@@ -77,8 +87,9 @@ struct TileContainerView: View {
         // Hand the pointer-independent layout inputs to the resolver. This
         // closure must not read the pointer: if it did, every pointer move
         // would rebuild every tile below.
+        let fitsCanvas = contentFitsCanvas(in: proxy, scrollableSectionLayout: scrollableSectionLayout)
         magnificationState.setContext(magnificationContext(
-            centersContent: shouldCenterContent(in: proxy, scrollableSectionLayout: scrollableSectionLayout)
+            growth: fitsCanvas ? layout.magnificationGrowth : nil
         ))
         return ZStack(alignment: .topLeading) {
             contentStack(scrollableSectionLayout: scrollableSectionLayout)
@@ -112,21 +123,11 @@ struct TileContainerView: View {
     }
 
     private func contentAlignment(in proxy: GeometryProxy, scrollableSectionLayout: ScrollableSectionLayout?) -> Alignment {
-        let centersContent = shouldCenterContent(in: proxy, scrollableSectionLayout: scrollableSectionLayout)
-
-        switch position {
-        case .bottom:
-            return centersContent ? .bottom : .bottomLeading
-        case .top:
-            return centersContent ? .top : .topLeading
-        case .left:
-            return centersContent ? .leading : .topLeading
-        case .right:
-            return centersContent ? .trailing : .topTrailing
-        }
+        let fitsCanvas = contentFitsCanvas(in: proxy, scrollableSectionLayout: scrollableSectionLayout)
+        return position.contentAlignment(fitsCanvas ? layout.alignment : .start)
     }
 
-    private func shouldCenterContent(in proxy: GeometryProxy, scrollableSectionLayout: ScrollableSectionLayout?) -> Bool {
+    private func contentFitsCanvas(in proxy: GeometryProxy, scrollableSectionLayout: ScrollableSectionLayout?) -> Bool {
         guard scrollableSectionLayout == nil,
               layout.contentScale >= 0.999,
               !layout.compactsWidgetsForOverflow else {
@@ -872,7 +873,7 @@ struct TileContainerView: View {
     }
 
     private var position: ResolvedDockWindowPosition {
-        preferences.windowPosition.resolved(systemOrientation: dockSettings.orientation)
+        layout.position
     }
 
     /// Cross-axis alignment that pushes tiles toward the screen edge the
@@ -906,7 +907,7 @@ struct TileContainerView: View {
     /// `largeSize`, which is how Apple's Dock behaves. Scroll overflow IS
     /// disabled: the section's scroll offset and clipped viewport make
     /// cursor-to-tile mapping unreliable.
-    private func magnificationContext(centersContent: Bool) -> TileMagnificationState.Context? {
+    private func magnificationContext(growth: MagnificationGrowth?) -> TileMagnificationState.Context? {
         guard dockSettings.magnification,
               !editMode.isActive,
               draggedTileID == nil,
@@ -955,7 +956,7 @@ struct TileContainerView: View {
             canvasOrigin: layout.tileCanvasFrame.origin,
             canvasAxisLength: canvasAxisLength,
             contentAxisLength: contentAxisLength,
-            centersContent: centersContent,
+            growth: growth,
             isVertical: position.isVertical,
             items: items,
             spacing: spacing,
@@ -1208,7 +1209,7 @@ struct TileContainerView: View {
             // Drag wins over hover/widget previews — they'd block the cursor
             // and confuse the reorder animation otherwise.
             WindowPreviewWindowController.shared.dismissCurrent()
-            WidgetExpansionWindowController.shared.dismiss(sourceTileID: tile.id)
+            WidgetExpansionWindowController.shared.dismiss(sourceTileID: layout.sourceID(for: tile.id))
             Self.logger.info(
                 "Drag started tile=\(tileLogDescription(tile), privacy: .public) pinnedSource=\(isPinnedReorderable(tileID: tile.id), privacy: .public) trailingSource=\(isTrailingReorderable(tileID: tile.id), privacy: .public) startPinnedIndex=\(optionalIndexDescription(draggedPinnedTileDestinationIndex), privacy: .public) startTrailingIndex=\(optionalIndexDescription(draggedTrailingTileDestinationIndex), privacy: .public)"
             )

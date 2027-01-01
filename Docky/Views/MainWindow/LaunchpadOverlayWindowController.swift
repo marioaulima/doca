@@ -67,10 +67,8 @@ final class LaunchpadOverlayWindowController: NSWindowController {
     }
 
     private func observeMainWindow() {
-        NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: mainWindow)
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didResizeNotification, object: mainWindow))
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification, object: mainWindow))
-            .receive(on: DispatchQueue.main)
+        MainWindow.geometryChanges
+            .filter { [weak self] in $0 === self?.mainWindow }
             .sink { [weak self] _ in
                 self?.updateFrame()
             }
@@ -80,6 +78,10 @@ final class LaunchpadOverlayWindowController: NSWindowController {
     private func presentOverlay() {
         guard let window else { return }
 
+        if let dock = DockWindowsCoordinator.shared.activeDock, dock !== mainWindow {
+            endMainWindowInteraction()
+            mainWindow = dock
+        }
         anchoredScreen = screenForCursor()
         updateWallpaper(for: anchoredScreen)
         updateFrame()

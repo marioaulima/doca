@@ -17,8 +17,6 @@ import QuartzCore
 
 @Observable
 final class DockMagnificationService {
-    static let shared = DockMagnificationService()
-
     /// Animated factor in [0, 1]. Multiplied into the per-icon falloff so the
     /// effect ramps in/out without a jarring snap when the cursor crosses
     /// the dock boundary.
@@ -56,7 +54,7 @@ final class DockMagnificationService {
     /// having to observe the pointer.
     @ObservationIgnored var onUpdate: (() -> Void)?
 
-    private init() {
+    init() {
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -65,6 +63,14 @@ final class DockMagnificationService {
             MainActor.assumeIsolated {
                 self?.frameInterval = Self.fastestFrameInterval()
             }
+        }
+    }
+
+    deinit {
+        rampTimer?.invalidate()
+        publishTimer?.invalidate()
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
         }
     }
 

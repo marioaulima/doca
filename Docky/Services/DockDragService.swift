@@ -43,6 +43,11 @@ final class DockDragService: ObservableObject {
     @Published var sourceFolderTileID: String?
     @Published var sourceFolderBundleIdentifier: String?
 
+    /// The dock under the drag. Every dock shows the preview tile, but only
+    /// this one turns the cursor into a destination: the cursor location is in
+    /// its coordinates.
+    private(set) weak var targetLayout: DockLayoutService?
+
     private var springLoadCandidateTileID: String?
     private var springLoadWorkItem: DispatchWorkItem?
     private let springLoadDwell: TimeInterval = 0.7
@@ -50,12 +55,14 @@ final class DockDragService: ObservableObject {
 
     private init() {}
 
-    func begin(kind: Kind, at location: CGPoint) {
+    func begin(kind: Kind, at location: CGPoint, in layout: DockLayoutService) {
+        targetLayout = layout
         self.kind = kind
         self.cursorLocation = location
     }
 
-    func updateCursor(_ location: CGPoint) {
+    func updateCursor(_ location: CGPoint, in layout: DockLayoutService) {
+        targetLayout = layout
         self.cursorLocation = location
     }
 

@@ -9,7 +9,7 @@ import SwiftUI
 struct DividerTileView: View {
     let tileID: String
     private let dockSettings = DockSettingsService.shared
-    @ObservedObject private var layout = DockLayoutService.shared
+    @Environment(\.dockLayout) private var layout
     @Bindable private var preferences = DockyPreferences.shared
 
     var body: some View {
@@ -77,10 +77,18 @@ struct DividerTileView: View {
 
     private var positionActions: [ContextAction] {
         DockWindowPosition.allCases.map { position in
-            .action(position.title, isOn: preferences.windowPosition == position) {
+            .action(
+                position.title,
+                isOn: !DocaPreferences.shared.isFloating && preferences.windowPosition == position
+            ) {
+                DocaPreferences.shared.isFloating = false
                 preferences.windowPosition = position
             }
-        }
+        } + [
+            .action(String(localized: "Floating"), isOn: DocaPreferences.shared.isFloating) {
+                DocaPreferences.shared.isFloating = true
+            }
+        ]
     }
 
     private var troubleshootActions: [ContextAction] {
@@ -171,7 +179,7 @@ struct DividerTileView: View {
     }
 
     private var position: ResolvedDockWindowPosition {
-        preferences.windowPosition.resolved(systemOrientation: dockSettings.orientation)
+        layout.position
     }
 
     private var isPinnedCustomDivider: Bool {

@@ -51,11 +51,11 @@ final class DockEditorOverlayWindowController: NSWindowController {
     }
 
     private func observeMainWindow() {
-        NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: mainWindow)
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didResizeNotification, object: mainWindow))
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification, object: mainWindow))
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
+        MainWindow.geometryChanges
+            // Without a dock, its display was unplugged: move to another one.
+            .filter { [weak self] in self?.mainWindow == nil || $0 === self?.mainWindow }
+            .sink { [weak self] dock in
+                self?.mainWindow = dock
                 self?.updateFrame()
             }
             .store(in: &cancellables)
@@ -70,7 +70,10 @@ final class DockEditorOverlayWindowController: NSWindowController {
     }
 
     private func presentOverlay() {
-        guard let window, let mainWindow, isDockBeingEdited(mainWindow) else {
+        // With a dock on every display, the gallery opens on the display under
+        // the pointer, where editing was started.
+        mainWindow = DockWindowsCoordinator.shared.activeDock ?? mainWindow
+        guard let window, let mainWindow else {
             return
         }
 
@@ -84,16 +87,6 @@ final class DockEditorOverlayWindowController: NSWindowController {
         updateFrame()
         window.makeKeyAndOrderFront(nil)
         mainWindow.orderFrontRegardless()
-    }
-
-    /// With a dock on every display, only the one under the pointer, where
-    /// editing was started, opens a gallery.
-    private func isDockBeingEdited(_ dock: MainWindow) -> Bool {
-        let docks = NSApp.windows.filter { $0 is MainWindow && $0.isVisible }
-        guard docks.count > 1 else { return true }
-        let pointer = NSEvent.mouseLocation
-        let target = docks.first { $0.screen?.frame.contains(pointer) == true } ?? docks.first
-        return target === dock
     }
 
     private func updateFrame() {

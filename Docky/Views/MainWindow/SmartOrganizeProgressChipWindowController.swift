@@ -14,7 +14,6 @@ final class SmartOrganizeProgressChipWindowController: NSWindowController {
     private let animationDuration: TimeInterval = 0.16
     private let chipGap: CGFloat = 10
     private let preferences = DockyPreferences.shared
-    private let dockSettings = DockSettingsService.shared
     private let hostingController = NSHostingController(rootView: SmartOrganizeProgressChipView())
 
     init(mainWindow: MainWindow) {
@@ -66,10 +65,8 @@ final class SmartOrganizeProgressChipWindowController: NSWindowController {
     }
 
     private func observeMainWindow() {
-        NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: mainWindow)
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didResizeNotification, object: mainWindow))
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification, object: mainWindow))
-            .receive(on: DispatchQueue.main)
+        MainWindow.geometryChanges
+            .filter { [weak self] in $0 === self?.mainWindow }
             .sink { [weak self] _ in
                 self?.updateFrame()
             }
@@ -86,6 +83,10 @@ final class SmartOrganizeProgressChipWindowController: NSWindowController {
 
     private func presentChip() {
         guard let window else { return }
+        if let dock = DockWindowsCoordinator.shared.activeDock, dock !== mainWindow {
+            endMainWindowInteraction()
+            mainWindow = dock
+        }
         updateFrame()
         beginMainWindowInteraction()
         window.orderFront(nil)
@@ -105,29 +106,29 @@ final class SmartOrganizeProgressChipWindowController: NSWindowController {
         let frameSize = NSSize(width: max(contentSize.width, 220), height: max(contentSize.height, 34))
         let screenVisibleFrame = mainWindow.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
         guard !screenVisibleFrame.isEmpty else { return }
-        let position = preferences.windowPosition.resolved(systemOrientation: dockSettings.orientation)
+        let dockFrame = mainWindow.companionFrame
 
         let origin: CGPoint
-        switch position {
+        switch mainWindow.position {
         case .top:
             origin = CGPoint(
-                x: mainWindow.frame.midX - frameSize.width / 2,
-                y: mainWindow.frame.minY - frameSize.height - chipGap
+                x: dockFrame.midX - frameSize.width / 2,
+                y: dockFrame.minY - frameSize.height - chipGap
             )
         case .left:
             origin = CGPoint(
-                x: mainWindow.frame.maxX + chipGap,
-                y: mainWindow.frame.midY - frameSize.height / 2
+                x: dockFrame.maxX + chipGap,
+                y: dockFrame.midY - frameSize.height / 2
             )
         case .right:
             origin = CGPoint(
-                x: mainWindow.frame.minX - frameSize.width - chipGap,
-                y: mainWindow.frame.midY - frameSize.height / 2
+                x: dockFrame.minX - frameSize.width - chipGap,
+                y: dockFrame.midY - frameSize.height / 2
             )
         case .bottom:
             origin = CGPoint(
-                x: mainWindow.frame.midX - frameSize.width / 2,
-                y: mainWindow.frame.maxY + chipGap
+                x: dockFrame.midX - frameSize.width / 2,
+                y: dockFrame.maxY + chipGap
             )
         }
 

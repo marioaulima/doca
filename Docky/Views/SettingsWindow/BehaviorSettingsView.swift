@@ -120,7 +120,7 @@ struct BehaviorSettingsView: View {
                     .labelsHidden()
                 }
 
-                Text("Doca uses a single main window. Choose whether it stays on the primary display or follows the display containing the pointer.")
+                Text("Choose whether Doca stays on the primary display or follows the display containing the pointer. To show it on every display, use Dock > Layout.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

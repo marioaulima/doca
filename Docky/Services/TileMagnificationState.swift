@@ -26,19 +26,18 @@ final class TileMagnificationSlot {
 
 @Observable
 final class TileMagnificationState {
-    static let shared = TileMagnificationState()
-
     /// Inputs for resolving magnification that don't depend on the pointer.
     /// Built by the tile canvas whenever its layout changes.
     struct Context {
         var canvasOrigin: CGPoint
         var canvasAxisLength: CGFloat
         var contentAxisLength: CGFloat
-        /// Whether the canvas centers the tile stack. When false the stack
-        /// is pinned to the leading edge (a shrunk or compacted dock).
-        /// Must match the alignment the canvas actually renders with, or
-        /// the cursor maps onto the wrong tiles.
-        var centersContent: Bool
+        /// How the stack grows, which also says where the canvas aligns it.
+        /// Nil when the stack is pinned to the leading edge because it fills
+        /// the canvas (a shrunk or compacted dock). Must match the alignment
+        /// the canvas actually renders with, or the cursor maps onto the
+        /// wrong tiles.
+        var growth: MagnificationGrowth?
         var isVertical: Bool
         var items: [DockMagnificationLayout.Item]
         var spacing: CGFloat
@@ -57,9 +56,12 @@ final class TileMagnificationState {
     @ObservationIgnored private var slots: [String: TileMagnificationSlot] = [:]
     @ObservationIgnored private var context: Context?
     @ObservationIgnored private var isResolveScheduled = false
-    @ObservationIgnored private let pointer = DockMagnificationService.shared
+    @ObservationIgnored private let pointer: DockMagnificationService
+    @ObservationIgnored private let chromeMetrics: DockChromeMetricsService
 
-    private init() {
+    init(pointer: DockMagnificationService, chromeMetrics: DockChromeMetricsService) {
+        self.pointer = pointer
+        self.chromeMetrics = chromeMetrics
         pointer.onUpdate = { [weak self] in
             self?.resolve()
         }
@@ -96,29 +98,24 @@ final class TileMagnificationState {
 
         // Pointer projected onto the dock axis, relative to the leading edge
         // of the tile stack so it compares directly with the tiles' rest
-        // centers. A centered stack has a leading gap that is removed from
-        // the cursor first.
+        // centers. The free space before the stack is removed from the
+        // cursor first.
         let local = CGPoint(x: location.x - context.canvasOrigin.x, y: location.y - context.canvasOrigin.y)
         let cursorInCanvas = context.isVertical ? local.y : local.x
-        let leadingGap = max(0, context.canvasAxisLength - context.contentAxisLength) / 2
-        let cursor = context.centersContent ? cursorInCanvas - leadingGap : cursorInCanvas
+        let freeSpace = max(0, context.canvasAxisLength - context.contentAxisLength)
+        let leadingGap: CGFloat = switch context.growth {
+        case .centered, .bounded: freeSpace / 2
+        case .fromTrailing: freeSpace
+        case .fromLeading, nil: 0
+        }
+        let cursor = cursorInCanvas - leadingGap
 
-        let model = DockMagnificationModel(
-            baseSize: context.restIconSize,
-            maxSize: context.maxIconSize,
-            influenceRadius: context.restIconSize * 2.5,
-            strength: pointer.strength,
-            cursorAxisLocation: cursor
-        )
-        let resolved = DockMagnificationLayout(
-            items: context.items,
-            spacing: context.spacing,
-            edgePadding: context.edgePadding,
-            restIconSize: context.restIconSize,
-            model: model,
-            cursor: cursor,
-            magnifiedExtent: context.magnifiedExtent
-        )
+        if let growth = context.growth, growth != .centered {
+            resolve(context, growth: growth, pointer: cursor)
+            return
+        }
+
+        let resolved = magnifiedLayout(context, around: cursor)
 
         // Centered mode skips the anchor shift: the stack's own centering
         // already splits growth across both sides. A leading-pinned stack
@@ -126,12 +123,59 @@ final class TileMagnificationState {
         // moves with it: the magnified stack spans [anchor, anchor + rest
         // length + growth], so its center sits anchor + growth / 2 away
         // from where it rests.
-        let anchorOffset = context.centersContent ? 0 : cursor - resolved.anchoredMag
+        let isCentered = context.growth == .centered
+        let anchorOffset = isCentered ? 0 : cursor - resolved.anchoredMag
         apply(
             iconSizes: resolved.iconSizes.filter { $0.value > context.restIconSize },
             anchorOffset: anchorOffset,
             growth: resolved.totalGrowth,
-            chromeOffset: context.centersContent ? 0 : anchorOffset + resolved.totalGrowth / 2
+            chromeOffset: isCentered ? 0 : anchorOffset + resolved.totalGrowth / 2
+        )
+    }
+
+    /// Resolves a dock that cannot grow evenly to both ends. The fixed end
+    /// decides where the stack goes, so the magnified position is looked up
+    /// instead of taken from the pointer.
+    private func resolve(_ context: Context, growth: MagnificationGrowth, pointer: CGFloat) {
+        let rest = MagnificationGrowth.restPosition(
+            pointer: pointer,
+            restLength: context.contentAxisLength
+        ) { position in
+            let candidate = magnifiedLayout(context, around: position)
+            return candidate.anchoredMag + growth.leadingShift(growth: candidate.totalGrowth)
+        }
+        let resolved = magnifiedLayout(context, around: rest)
+
+        // The canvas already aligns the stack and the chrome to the fixed
+        // end. Only a bounded dock, which the canvas centers, needs a shift.
+        let offset: CGFloat = if case .bounded = growth {
+            growth.leadingShift(growth: resolved.totalGrowth) + resolved.totalGrowth / 2
+        } else {
+            0
+        }
+        apply(
+            iconSizes: resolved.iconSizes.filter { $0.value > context.restIconSize },
+            anchorOffset: offset,
+            growth: resolved.totalGrowth,
+            chromeOffset: offset
+        )
+    }
+
+    private func magnifiedLayout(_ context: Context, around cursor: CGFloat) -> DockMagnificationLayout {
+        DockMagnificationLayout(
+            items: context.items,
+            spacing: context.spacing,
+            edgePadding: context.edgePadding,
+            restIconSize: context.restIconSize,
+            model: DockMagnificationModel(
+                baseSize: context.restIconSize,
+                maxSize: context.maxIconSize,
+                influenceRadius: context.restIconSize * 2.5,
+                strength: pointer.strength,
+                cursorAxisLocation: cursor
+            ),
+            cursor: cursor,
+            magnifiedExtent: context.magnifiedExtent
         )
     }
 
@@ -150,6 +194,6 @@ final class TileMagnificationState {
         if self.anchorOffset != anchorOffset {
             self.anchorOffset = anchorOffset
         }
-        DockChromeMetricsService.shared.setAlongAxis(growth: growth, offset: chromeOffset)
+        chromeMetrics.setAlongAxis(growth: growth, offset: chromeOffset)
     }
 }

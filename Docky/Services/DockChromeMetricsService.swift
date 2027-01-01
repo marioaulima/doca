@@ -9,24 +9,21 @@
 //  every write would re-render the tile view it just measured.
 //
 
-import Combine
 import CoreGraphics
 import Foundation
+import Observation
 
-final class DockChromeMetricsService: ObservableObject {
-    static let shared = DockChromeMetricsService()
-
+@Observable
+final class DockChromeMetricsService {
     /// Total along-axis growth from magnification, summed across every
     /// tile. Already incorporates ramp strength via the per-tile sizes.
     /// Zero when magnification is inactive.
-    @Published private(set) var alongAxisGrowth: CGFloat = 0
+    private(set) var alongAxisGrowth: CGFloat = 0
 
     /// How far the chrome's center moves along the axis so it keeps
     /// covering a tile stack that is shifted to pin the icon under the
     /// cursor. Zero for a centered stack, which grows evenly both ways.
-    @Published private(set) var alongAxisOffset: CGFloat = 0
-
-    private init() {}
+    private(set) var alongAxisOffset: CGFloat = 0
 
     func setAlongAxis(growth: CGFloat, offset: CGFloat) {
         if abs(alongAxisGrowth - growth) > 0.0001 {

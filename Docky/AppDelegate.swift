@@ -34,6 +34,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if WidgetSnapshotRenderer.runIfRequested() { return }
         if SettingsSnapshotRenderer.runIfRequested() { return }
         if GallerySnapshotRenderer.runIfRequested() { return }
+        if LayoutSettingsSnapshotRenderer.runIfRequested() { return }
         #endif
 
         // Not plain `.userInitiated`: that also disables idle system sleep,
@@ -400,6 +401,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func showMainWindow() {
         mainWindowController = makeMainWindowController()
         mainWindowController?.showWindow(self)
+        if let mainWindow = mainWindowController?.window as? MainWindow {
+            DockWindowsCoordinator.shared.start(primary: mainWindow)
+        }
         DockyPreferences.shared.enableOpenAtLoginOnFirstLaunchIfNeeded()
     }
 
