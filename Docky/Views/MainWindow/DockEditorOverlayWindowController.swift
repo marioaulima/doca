@@ -55,8 +55,12 @@ final class DockEditorOverlayWindowController: NSWindowController {
             // Without a dock, its display was unplugged: move to another one.
             .filter { [weak self] in self?.mainWindow == nil || $0 === self?.mainWindow }
             .sink { [weak self] dock in
-                self?.mainWindow = dock
-                self?.updateFrame()
+                guard let self else { return }
+                self.mainWindow = dock
+                // Presenting lays it out. Until then, following every step of
+                // the dock's slide would lay out a gallery nobody sees.
+                guard self.window?.isVisible == true else { return }
+                self.updateFrame()
             }
             .store(in: &cancellables)
     }
@@ -104,7 +108,7 @@ final class DockEditorOverlayWindowController: NSWindowController {
         panelScreenFrame = panel
         gallery.panelFrame = Self.flip(panel, in: overlay)
         gallery.dockFrame = dock.isNull ? .zero : Self.flip(dock, in: overlay)
-        window.setFrame(overlay, display: true)
+        if window.frame != overlay { window.setFrame(overlay, display: true) }
     }
 
     /// Turns a screen rect into the overlay's own space, whose origin is at

@@ -93,6 +93,17 @@ nonisolated enum DockPlacement {
         )
     }
 
+    /// The frame a window really gets when it is asked to take this one. AppKit
+    /// keeps windows on whole points: it rounds the origin down and the size up.
+    static func windowFrame(_ frame: CGRect) -> CGRect {
+        CGRect(
+            x: frame.minX.rounded(.down),
+            y: frame.minY.rounded(.down),
+            width: frame.width.rounded(.up),
+            height: frame.height.rounded(.up)
+        )
+    }
+
     // MARK: Autohide
 
     /// Where a dock waits while hidden: just past its edge of the display.
@@ -102,6 +113,21 @@ nonisolated enum DockPlacement {
         case .bottom: CGPoint(x: shown.x, y: screen.minY - size.height)
         case .left: CGPoint(x: screen.minX - size.width, y: shown.y)
         case .right: CGPoint(x: screen.maxX, y: shown.y)
+        }
+    }
+
+    /// Where a dock at its hidden origin stops being seen on the way out, and
+    /// starts being seen on the way in.
+    ///
+    /// - Parameter emptyDepth: How deep the part of the window is that is kept
+    ///   free for magnified icons, on the side away from the edge. Sliding it
+    ///   past the edge would take time without anything moving on screen.
+    static func outOfSightOrigin(hidden: CGPoint, edge: DockEdge, emptyDepth: CGFloat) -> CGPoint {
+        switch edge {
+        case .top: CGPoint(x: hidden.x, y: hidden.y - emptyDepth)
+        case .bottom: CGPoint(x: hidden.x, y: hidden.y + emptyDepth)
+        case .left: CGPoint(x: hidden.x + emptyDepth, y: hidden.y)
+        case .right: CGPoint(x: hidden.x - emptyDepth, y: hidden.y)
         }
     }
 
