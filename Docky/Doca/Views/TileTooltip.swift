@@ -82,8 +82,8 @@ private struct TileTooltipLabel: View {
             .truncationMode(.tail)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(.regularMaterial, in: .capsule)
-            .overlay { Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
+            .background(.regularMaterial, in: Capsule(style: .circular))
+            .overlay { Capsule(style: .circular).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
     }
 }
 
