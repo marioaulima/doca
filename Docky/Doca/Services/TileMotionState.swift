@@ -41,7 +41,11 @@ final class TileMotionState {
     @ObservationIgnored private var busyUntil: TimeInterval = 0
     @ObservationIgnored private lazy var clock = FrameClock { [weak self] in self?.step() }
 
-    static var isAnimated: Bool { !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    /// A hidden dock is on no display. What changes there is done by the time
+    /// it comes back.
+    var isAnimated: Bool {
+        window?.screen != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     func slot(for tileID: String) -> TilePresenceSlot {
         if let slot = slots[tileID] { return slot }
@@ -73,7 +77,7 @@ final class TileMotionState {
             self.items = items
             revision += 1
             let now = CACurrentMediaTime()
-            movedRoom = motion.update(to: items, at: now, animated: Self.isAnimated)
+            movedRoom = motion.update(to: items, at: now, animated: isAnimated)
             apply(at: now)
             if motion.isMoving(at: now) { clock.start(on: window) }
         }

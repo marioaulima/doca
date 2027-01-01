@@ -117,7 +117,7 @@ final class DockLayoutService {
         let isTileChange = scaledTileCount != nil && scaledTileCount != tileCount
         scaledTileCount = tileCount
         guard abs((scaleGlide?.to ?? _contentScale) - clampedScale) > 0.0001 else { return }
-        guard isTileChange, TileMotionState.isAnimated else {
+        guard isTileChange, tileMotion.isAnimated else {
             scaleGlide = nil
             contentScale = clampedScale
             return

@@ -8,6 +8,9 @@ import AppKit
 /// Calls back once per display frame while something is moving.
 final class FrameClock: NSObject {
     private var link: CADisplayLink?
+    /// A window that is on no display gets no frames. Nobody sees the motion
+    /// then, but it must still end.
+    private var fallback: Timer?
     private let onFrame: () -> Void
 
     init(onFrame: @escaping () -> Void) {
@@ -15,20 +18,21 @@ final class FrameClock: NSObject {
     }
 
     func start(on window: NSWindow?) {
-        guard link == nil else { return }
-        guard let link = window?.displayLink(target: self, selector: #selector(step))
-            ?? NSScreen.main?.displayLink(target: self, selector: #selector(step)) else {
-            // No display to draw on. Nobody sees the motion, but it must end.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.onFrame() }
-            return
+        guard fallback == nil else { return }
+        link = window?.displayLink(target: self, selector: #selector(step))
+        link?.add(to: .main, forMode: .common)
+        let fallback = Timer(timeInterval: 0.3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.step() }
         }
-        link.add(to: .main, forMode: .common)
-        self.link = link
+        RunLoop.main.add(fallback, forMode: .common)
+        self.fallback = fallback
     }
 
     func stop() {
         link?.invalidate()
         link = nil
+        fallback?.invalidate()
+        fallback = nil
     }
 
     @objc private func step() {
