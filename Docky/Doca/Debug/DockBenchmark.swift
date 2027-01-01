@@ -36,7 +36,8 @@ enum DockBenchmark {
         }
         NSApp.setActivationPolicy(.prohibited)
         // Starts after launch has finished, so events are delivered normally.
-        DispatchQueue.main.async { run() }
+        // Not from the main queue, which would then run nothing else.
+        RunLoop.main.perform { MainActor.assumeIsolated { run() } }
         return true
     }
 
@@ -76,6 +77,7 @@ enum DockBenchmark {
         window.ignoresMouseEvents = true
         window.acceptsMouseMovedEvents = true
         window.orderFrontRegardless()
+        dock = window
         pump(1.5)
 
         let step = tileSize + preferences.effectiveTileSpacing
@@ -127,12 +129,12 @@ enum DockBenchmark {
         exit(EXIT_SUCCESS)
     }
 
+    /// Any window besides the dock that came up on hover.
     private static var isTooltipVisible: Bool {
-        NSApp.windows.contains { window in
-            let name = String(describing: type(of: window))
-            return window.isVisible && window.alphaValue > 0 && (name.contains("Popover") || name.contains("Tooltip"))
-        }
+        NSApp.windows.contains { $0.isVisible && $0 !== dock && $0.frame.height < 80 }
     }
+
+    private static weak var dock: NSWindow?
 
     private static func send(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow) {
         guard let event = NSEvent.mouseEvent(
