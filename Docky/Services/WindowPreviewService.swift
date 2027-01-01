@@ -23,7 +23,11 @@ final class WindowPreviewService: ObservableObject {
     @Published private(set) var presentedSourceTileID: String?
     @Published private(set) var presentedBundleIdentifier: String?
 
-    private(set) var windowPreviews: [String: NSImage] = [:]
+    @Published private(set) var windowPreviews: [String: NSImage] = [:]
+
+    private var presentedBundleIdentifiers: [String] = []
+    /// Alive only while presented.
+    private var updates: Set<AnyCancellable> = []
 
     var resolvedLayout: WindowSwitcherLayout {
         let canCapture = PermissionsService.shared.screenCapture == .granted
@@ -33,10 +37,9 @@ final class WindowPreviewService: ObservableObject {
 
     private init() {}
 
-    /// Returns true when the popover should present. Captures the current
-    /// window list and freezes preview images so the popover stays stable
-    /// while the user is interacting with it. Re-presenting for the same
-    /// tile id is a no-op so cursor jitter doesn't reset selection.
+    /// Returns true when the popover should present. It follows the window
+    /// list and the thumbnails while it is open. Re-presenting for the same
+    /// tile id keeps the selection, so cursor jitter doesn't reset it.
     @discardableResult
     func present(forBundleIdentifier bundleID: String, sourceTileID: String) -> Bool {
         present(forBundleIdentifiers: [bundleID], sourceTileID: sourceTileID)
@@ -46,46 +49,98 @@ final class WindowPreviewService: ObservableObject {
     /// every app inside the folder in a single preview popover.
     @discardableResult
     func present(forBundleIdentifiers bundleIDs: [String], sourceTileID: String) -> Bool {
-
         if presentedSourceTileID == sourceTileID, !windows.isEmpty {
+            requestThumbnails(for: windows)
             return true
         }
 
-        var seen = Set<String>()
-        var aggregated: [AppWindow] = []
-        let registry = WindowRegistry.shared
-        let includesMinimized = DockyPreferences.shared.includesMinimizedWindows
-        for bundleID in bundleIDs where !bundleID.isEmpty {
-            for window in WorkspaceService.shared.appWindows(bundleIdentifier: bundleID) {
-                // Minimized windows skip the strict capture check —
-                // CGWindowServer often hides their bounds and we don't
-                // need a live preview for them anyway. They're still
-                // gated on the user preference and a valid cgWindowID
-                // so AX entries for long-gone windows don't slip in.
-                if window.isMinimized {
-                    guard includesMinimized, window.cgWindowID != nil else { continue }
-                } else {
-                    guard registry.isCapturable(window) else { continue }
-                }
-                guard seen.insert(window.windowIdentifier).inserted else { continue }
-                aggregated.append(window)
-            }
-        }
-
-        guard !aggregated.isEmpty else {
+        let current = currentWindows(ofBundleIdentifiers: bundleIDs)
+        guard !current.isEmpty else {
             dismiss()
             return false
         }
 
-        windows = aggregated
-        windowPreviews = freezePreviews(for: aggregated)
-        selectedWindowIdentifier = aggregated.first?.windowIdentifier
+        windows = current
+        windowPreviews = [:]
+        updateThumbnails()
+        selectedWindowIdentifier = current.first?.windowIdentifier
         presentedSourceTileID = sourceTileID
         presentedBundleIdentifier = bundleIDs.count == 1 ? bundleIDs.first : nil
+        presentedBundleIdentifiers = bundleIDs
+        followChanges()
+        requestThumbnails(for: current)
         return true
     }
 
+    private func currentWindows(ofBundleIdentifiers bundleIDs: [String]) -> [AppWindow] {
+        var seen = Set<String>()
+        let candidates = bundleIDs
+            .filter { !$0.isEmpty }
+            .flatMap { WorkspaceService.shared.appWindows(bundleIdentifier: $0) }
+            .filter { seen.insert($0.windowIdentifier).inserted }
+        return WindowRegistry.shared.switchable(
+            candidates,
+            includeMinimized: DockyPreferences.shared.includesMinimizedWindows
+        )
+    }
+
+    // MARK: - Updates while open
+
+    private func followChanges() {
+        updates.removeAll()
+        // `receive(on:)` because `@Published` sends before the value is set.
+        WindowRegistry.shared.$windows
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateWindows() }
+            .store(in: &updates)
+        WorkspaceService.shared.$appWindowPreviews
+            .merge(with: WorkspaceService.shared.$minimizedWindowPreviews)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateThumbnails() }
+            .store(in: &updates)
+    }
+
+    private func updateWindows() {
+        guard !windows.isEmpty else { return }
+        let current = currentWindows(ofBundleIdentifiers: presentedBundleIdentifiers)
+        guard !current.isEmpty else {
+            // Keep the last cards on screen while the popover fades out.
+            WindowPreviewWindowController.shared.dismissCurrent()
+            return
+        }
+
+        // Cards keep their place, so none of them moves under the pointer when
+        // the focus changes.
+        let next = WindowListRules.merge(windows, read: current) { _ in true }
+        guard next != windows else { return }
+        let previous = windows
+        windows = next
+        if !next.contains(where: { $0.windowIdentifier == selectedWindowIdentifier }) {
+            selectedWindowIdentifier = next.first?.windowIdentifier
+        }
+        updateThumbnails()
+        requestThumbnails(for: next.filter { !previous.contains($0) })
+    }
+
+    /// Cards keep their current image until there is a newer one.
+    private func updateThumbnails() {
+        var next: [String: NSImage] = [:]
+        for window in windows {
+            let id = window.windowIdentifier
+            next[id] = WorkspaceService.shared.appWindowPreview(for: window) ?? windowPreviews[id]
+        }
+        if next != windowPreviews { windowPreviews = next }
+    }
+
+    private func requestThumbnails(for windows: [AppWindow]) {
+        guard resolvedLayout == .thumbnails else { return }
+        WorkspaceService.shared.requestAppWindowPreviews(for: windows)
+    }
+
     func dismiss() {
+        updates.removeAll()
+        presentedBundleIdentifiers = []
         windows = []
         windowPreviews = [:]
         selectedWindowIdentifier = nil
@@ -129,15 +184,5 @@ final class WindowPreviewService: ObservableObject {
             let nextIndex = min(index, windows.count - 1)
             selectedWindowIdentifier = windows[nextIndex].windowIdentifier
         }
-    }
-
-    private func freezePreviews(for windows: [AppWindow]) -> [String: NSImage] {
-        var result: [String: NSImage] = [:]
-        for window in windows {
-            if let preview = WorkspaceService.shared.appWindowPreview(for: window) {
-                result[window.windowIdentifier] = preview
-            }
-        }
-        return result
     }
 }

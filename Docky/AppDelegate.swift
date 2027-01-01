@@ -46,9 +46,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             reason: "Doca is the dock and must respond immediately"
         )
 
-        // Bound every AX call to 1s so a hung app can't stall the main run loop.
+        // Bound every AX call so a hung app can't stall the main run loop.
         // Must precede any other AX work — applies process-wide.
-        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), WindowRegistry.messagingTimeout)
 
         window?.orderOut(nil)
         NSApplication.shared.setActivationPolicy(.accessory)

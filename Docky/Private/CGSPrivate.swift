@@ -33,7 +33,7 @@ func CGSCopyManagedDisplaySpaces(_ connection: CGSConnectionID) -> Unmanaged<CFA
 // the AXWindowNumber attribute, which some apps populate with their own
 // internal IDs rather than the system window number.
 @_silgen_name("_AXUIElementGetWindow") @discardableResult
-func _AXUIElementGetWindow(_ element: AXUIElement, _ wid: inout CGWindowID) -> AXError
+nonisolated func _AXUIElementGetWindow(_ element: AXUIElement, _ wid: inout CGWindowID) -> AXError
 
 @_silgen_name("CGSSetWindowBackgroundBlurRadius")
 func CGSSetWindowBackgroundBlurRadius(
@@ -59,14 +59,14 @@ func CGSSetWindowBackgroundBlurRadius(
 // `takeRetainedValue()` in the wrapper below. All five callers in
 // `WorkspaceService.swift` keep working with a managed `CGImage?`.
 @_silgen_name("CGWindowListCreateImage")
-private func _CGWindowListCreateImagePrivate(
+nonisolated private func _CGWindowListCreateImagePrivate(
     _ screenBounds: CGRect,
     _ listOption: CGWindowListOption,
     _ windowID: CGWindowID,
     _ imageOption: CGWindowImageOption
 ) -> Unmanaged<CGImage>?
 
-func CGWindowListCreateImagePrivate(
+nonisolated func CGWindowListCreateImagePrivate(
     _ screenBounds: CGRect,
     _ listOption: CGWindowListOption,
     _ windowID: CGWindowID,
