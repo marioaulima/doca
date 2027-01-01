@@ -1710,7 +1710,27 @@ struct TileView: View {
         }
         let withWindows = injectingAppWindowActions(windows, into: actions)
         let withFinder = injectingFinderHomeNavigation(into: withWindows, for: app)
-        return injectingRemoveFromFolder(into: withFinder, for: app)
+        let withFolder = injectingRemoveFromFolder(into: withFinder, for: app)
+        return injectingRemoveFromDock(into: withFolder, for: app)
+    }
+
+    /// For a closed app that only "recent apps" keeps in the dock.
+    private func injectingRemoveFromDock(
+        into actions: [ContextAction],
+        for app: AppTile
+    ) -> [ContextAction] {
+        guard !isDockyPinnedTile,
+              !isDockyTrailingTile,
+              !tile.id.hasPrefix("folder-running:"),
+              !WorkspaceService.shared.isRunning(bundleIdentifier: app.bundleIdentifier) else {
+            return actions
+        }
+        return actions + [
+            .divider,
+            .action(String(localized: "Remove from Dock")) {
+                TileStore.shared.removeRecentApp(bundleIdentifier: app.bundleIdentifier)
+            }
+        ]
     }
 
     /// Tile id format for inline / grouped-opened children of an app folder:
@@ -1852,11 +1872,6 @@ struct TileView: View {
             actions.append(.divider)
             actions.append(.action(String(localized: "Remove from Dock")) {
                 removeDockyTile()
-            })
-        } else if !isRunning {
-            actions.append(.divider)
-            actions.append(.action(String(localized: "Remove from Dock")) {
-                TileStore.shared.removeRecentApp(bundleIdentifier: app.bundleIdentifier)
             })
         }
 
