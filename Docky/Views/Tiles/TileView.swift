@@ -46,6 +46,9 @@ struct TileView: View {
     @State private var folderSnapshot: FolderContentsSnapshot = .loaded([])
     @State private var lastFolderPopoverDismissedAt: TimeInterval = 0
     @State private var windowPreviewDelayTask: Task<Void, Never>?
+    /// Set while this tile's preview is about to take the place of another
+    /// one. A label would only flash on top of the two.
+    @State private var isSwitchingPreview = false
 
     private static let finderBundleIdentifier = "com.apple.finder"
     private static let folderPopoverRetapGuardInterval: TimeInterval = 0.25
@@ -75,14 +78,6 @@ struct TileView: View {
     private var launchStatus: AppTileStatus? {
         guard case .app(let app) = tile.content else { return nil }
         return status.app(app.bundleIdentifier)
-    }
-
-    /// The window has room above the icons only when they can grow.
-    private var launchBounceHeight: CGFloat {
-        let room = dockSettings.magnification
-            ? dockSettings.largeSize - dockSettings.displayTileSize
-            : preferences.effectiveTileVerticalPadding
-        return min(max(room, 4), effectiveTileSize * 0.45)
     }
 
     private var activity: TileActivity {
@@ -561,7 +556,11 @@ struct TileView: View {
             .shadow(color: iconShadowColor, radius: iconShadowRadius)
             .opacity(tileBodyOpacity * (isHovering ? preferences.effectiveTileHoverOpacity : 1))
             .brightness(pressDarkenAmount)
-            .modifier(LaunchBounce(status: launchStatus, height: launchBounceHeight, edge: position))
+            .modifier(LaunchBounce(
+                status: launchStatus,
+                height: DockHeadroom.hopHeight(iconSize: effectiveTileSize),
+                edge: position
+            ))
             .animation(.easeInOut(duration: 0.12), value: pressDarkenSignal)
             .animation(.easeInOut(duration: 0.15), value: isHovering)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -585,6 +584,7 @@ struct TileView: View {
                 proxy.frame(in: .global)
             } action: { newFrame in
                 globalTileFrame = newFrame
+                if isTooltipPresented { TileTooltipController.shared.tileDidMove() }
             }
             .onChange(of: isHovering) { isHovering in
                 TilePressService.shared.registerHover(tileID: sourceID, isHovering: isHovering)
@@ -593,8 +593,7 @@ struct TileView: View {
             .onDisappear {
                 widgetExpansionTask?.cancel()
                 widgetExpansionTask = nil
-                windowPreviewDelayTask?.cancel()
-                windowPreviewDelayTask = nil
+                cancelWindowPreview()
                 isHovering = false
                 WidgetExpansionWindowController.shared.dismiss(sourceTileID: sourceID)
                 isTooltipPresented = false
@@ -623,7 +622,9 @@ struct TileView: View {
                 widgetExpansionTask = nil
                 WidgetExpansionWindowController.shared.dismiss(sourceTileID: sourceID)
             }
-            .onChange(of: activity.showsWindowPreview) { _ in
+            .onChange(of: activity.showsWindowPreview) { isShown in
+                // A drag closes the preview, and the label must not come back.
+                guard isShown || !isMouseDown else { return }
                 updateTooltipPresentation()
             }
             .onChange(of: activity.isSpringLoaded) { isSpringLoaded in
@@ -652,8 +653,7 @@ struct TileView: View {
                     TileTooltipPresenter(
                         title: tooltipTitle,
                         isPresented: isTooltipPresented,
-                        edge: position,
-                        tileSize: effectiveTileSize
+                        edge: position
                     )
                     .allowsHitTesting(false)
                 }
@@ -1229,8 +1229,8 @@ struct TileView: View {
 
     private func applyHoverState(_ isHovering: Bool) {
         self.isHovering = isHovering
-        updateTooltipPresentation()
         updateWindowPreviewPresentation(isHovering: isHovering)
+        updateTooltipPresentation()
     }
 
     /// Hover-dwell trigger for the per-tile window preview window. Mirrors
@@ -1247,8 +1247,7 @@ struct TileView: View {
         // over it; we just don't react from the tile side.
         if isContextMenuPresented { return }
 
-        windowPreviewDelayTask?.cancel()
-        windowPreviewDelayTask = nil
+        cancelWindowPreview()
 
         let bundleIDs = windowPreviewBundleIdentifiers
         guard !bundleIDs.isEmpty,
@@ -1274,20 +1273,41 @@ struct TileView: View {
             return
         }
 
-        // With a preview already open, the next app's replaces it at once.
-        let isSwitching = WindowPreviewWindowController.shared.presentedSourceTileID != nil
-        let delay = isSwitching ? 0 : max(0, preferences.windowPreviewHoverDelay)
+        // With a preview already open, the next app's replaces it sooner.
+        let presentedTileID = WindowPreviewWindowController.shared.presentedSourceTileID
+        isSwitchingPreview = presentedTileID != nil
+        let delay = PreviewDwell.delay(
+            from: presentedTileID,
+            to: sourceID,
+            initial: preferences.windowPreviewHoverDelay
+        )
         windowPreviewDelayTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, self.isHovering else { return }
-            WindowPreviewWindowController.shared.present(
-                forBundleIdentifiers: bundleIDs,
-                sourceTileID: sourceID,
-                sourceFrame: globalTileFrame,
-                preferredEdge: inwardPopoverEdge,
-                dock: layout
-            )
+            isSwitchingPreview = false
+            if !isMouseDown {
+                WindowPreviewWindowController.shared.present(
+                    forBundleIdentifiers: bundleIDs,
+                    sourceTileID: sourceID,
+                    sourceFrame: globalTileFrame,
+                    preferredEdge: inwardPopoverEdge,
+                    dock: layout
+                )
+            }
+            updateTooltipPresentation()
         }
+    }
+
+    private func cancelWindowPreview() {
+        windowPreviewDelayTask?.cancel()
+        windowPreviewDelayTask = nil
+        isSwitchingPreview = false
+    }
+
+    /// A tile that is dragged still counts as hovered. Nothing may open over
+    /// the place it came from.
+    private var isMouseDown: Bool {
+        NSEvent.pressedMouseButtons & 1 != 0
     }
 
     /// Bundle identifiers whose windows should be merged into the hover
@@ -1349,7 +1369,7 @@ struct TileView: View {
         widgetExpansionTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(max(0, preferences.widgetHoverPreviewDelay)))
             guard !Task.isCancelled else { return }
-            guard self.isHovering, !self.isContextMenuPresented, !self.status.isEditing else { return }
+            guard self.isHovering, !self.isContextMenuPresented, !self.status.isEditing, !isMouseDown else { return }
             WidgetExpansionWindowController.shared.present(
                 widget: widget,
                 sourceTileID: sourceID,
@@ -1369,8 +1389,7 @@ struct TileView: View {
             // Cancel any in-flight preview dwell and dismiss whatever is
             // already on screen, the context menu takes over input and
             // the preview shouldn't sit underneath it.
-            windowPreviewDelayTask?.cancel()
-            windowPreviewDelayTask = nil
+            cancelWindowPreview()
             WindowPreviewWindowController.shared.dismiss(sourceTileID: sourceID)
 
             if expandableWidget != nil {
@@ -1390,6 +1409,7 @@ struct TileView: View {
             && !isAppFolderListMenuPresented
             && !isContextMenuPresented
             && !activity.showsWindowPreview
+            && !isSwitchingPreview
     }
 
     private var tileContentKindDescription: String {
@@ -1431,9 +1451,9 @@ struct TileView: View {
     private func handleTap() {
         Self.logger.info("handleTap tileID=\(tile.id, privacy: .public) contentKind=\(tileContentKindDescription, privacy: .public)")
         // Tap-to-act always supersedes the hover preview.
-        windowPreviewDelayTask?.cancel()
-        windowPreviewDelayTask = nil
+        cancelWindowPreview()
         WindowPreviewWindowController.shared.dismiss(sourceTileID: sourceID)
+        updateTooltipPresentation()
 
         // If the Start menu is open, taps on other tiles should dismiss
         // it (the dock-window event monitor stays out of the way so the
@@ -2521,7 +2541,7 @@ private struct FolderListMenuPresenter: NSViewRepresentable {
             folderURLByMenuID.removeAll()
             inlineItemLimit = Self.computeInlineItemLimit(
                 for: view.window?.screen ?? NSScreen.main,
-                dockWindowFrame: view.window?.frame
+                dockWindowFrame: (view.window as? MainWindow)?.frameWithoutHop ?? view.window?.frame
             )
             let menu = buildMenu(for: tile.url, title: tile.displayName)
             popUp(menu: menu, in: view)

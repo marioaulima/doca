@@ -12,19 +12,31 @@ struct LaunchBounce: ViewModifier {
     let height: CGFloat
     let edge: DockEdge
 
+    @Environment(\.dockLayout) private var layout
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @State private var isRaised = false
     @State private var isBouncing = false
 
     func body(content: Content) -> some View {
+        // The dock is asked last, so it redraws only an icon that hops.
         content
             .offset(offset)
-            .onChange(of: status?.isLaunching == true, initial: true) { _, isLaunching in
-                guard isLaunching, !isBouncing, !reducesMotion else { return }
+            .onChange(of: isLaunching && isDockShown, initial: true) { _, hops in
+                guard hops, !isBouncing, !reducesMotion else { return }
                 isBouncing = true
                 Task { await bounce() }
             }
+            .onChange(of: isBouncing && !isDockShown) { _, isLeaving in
+                // An icon in the air would still stick out past the edge when
+                // the dock is gone.
+                guard isLeaving else { return }
+                withAnimation(.easeIn(duration: 0.12)) { isRaised = false }
+            }
     }
+
+    private var isLaunching: Bool { status?.isLaunching == true }
+
+    private var isDockShown: Bool { layout.window?.visibility.isShown != false }
 
     private var offset: CGSize {
         guard isRaised else { return .zero }
@@ -42,7 +54,7 @@ struct LaunchBounce: ViewModifier {
             try? await Task.sleep(for: .milliseconds(280))
             withAnimation(.easeIn(duration: 0.28)) { isRaised = false }
             try? await Task.sleep(for: .milliseconds(300))
-        } while status?.isLaunching == true
+        } while isLaunching && isDockShown
         isBouncing = false
     }
 }

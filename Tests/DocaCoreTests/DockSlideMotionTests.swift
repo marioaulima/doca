@@ -118,4 +118,23 @@ struct DockSlideMotionTests {
         #expect(!reveal().heads(to: shown, alpha: 0))
         #expect(!reveal().heads(to: hidden, alpha: 1))
     }
+
+    /// A label put beside a tile any earlier would be drawn over its icon.
+    @Test func countsAsArrivedOnlyAtTheVeryEnd() {
+        let motion = reveal()
+        #expect(!DockSlideMotion.hasArrived(hidden, at: shown))
+        #expect(!DockSlideMotion.hasArrived(motion.frame(at: 0.1), at: shown))
+        #expect(DockSlideMotion.hasArrived(shown, at: shown))
+
+        var hasArrived = false
+        for step in 0...100 {
+            let frame = motion.frame(at: 0.2 * Double(step) / 100)
+            let arrived = DockSlideMotion.hasArrived(frame, at: shown)
+            #expect(arrived || !hasArrived)
+            if arrived { #expect(shown.minY - frame.minY <= 1) }
+            hasArrived = arrived
+        }
+        // The last point takes a while, and nobody sees it.
+        #expect(DockSlideMotion.hasArrived(motion.frame(at: 0.17), at: shown))
+    }
 }

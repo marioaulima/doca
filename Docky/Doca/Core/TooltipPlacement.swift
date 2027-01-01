@@ -10,6 +10,12 @@ nonisolated enum TooltipPlacement {
     /// Apple's Dock cuts long names too. A window title can be a whole sentence.
     static let maximumWidth: CGFloat = 280
 
+    /// Whether a tile of this size is all there. One that opens or closes is
+    /// drawn smaller, and a label beside it would slide down over its icon.
+    static func isFullSize(_ tile: CGRect, of size: CGSize) -> Bool {
+        tile.width >= size.width * 0.9
+    }
+
     static func frame(
         size: CGSize,
         tile: CGRect,
