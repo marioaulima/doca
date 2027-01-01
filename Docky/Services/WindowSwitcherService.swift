@@ -22,6 +22,9 @@ final class WindowSwitcherService: ObservableObject {
     @Published private(set) var selectedWindowIdentifier: String?
     @Published private(set) var isContextMenuPresented = false
     @Published private(set) var focusedPreview: FocusedWindowPreview?
+    /// Whether what closed the switcher may bring a window forward. Otherwise
+    /// the keyboard goes straight back to the app that had it.
+    private(set) var closedForAction = false
 
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandlerRef: EventHandlerRef?
@@ -143,7 +146,7 @@ final class WindowSwitcherService: ObservableObject {
             return
         }
 
-        dismiss()
+        dismiss(forAction: true)
 
         guard !usesInstantFocusPreview else {
             return
@@ -152,7 +155,8 @@ final class WindowSwitcherService: ObservableObject {
         _ = WindowRegistry.shared.focus(selectedWindow)
     }
 
-    func dismiss() {
+    func dismiss(forAction: Bool = false) {
+        closedForAction = forAction
         cancelFocusedPreview()
         isPresented = false
         isContextMenuPresented = false
@@ -484,10 +488,7 @@ final class WindowSwitcherService: ObservableObject {
     }
 
     private func scheduleFocusedPreview(forWindowIdentifier identifier: String) {
-        focusedPreviewTask?.cancel()
-        focusedPreviewTask = nil
-
-        focusedPreview = nil
+        cancelFocusedPreview()
 
         guard usesInPlacePreview,
               isPresented,
@@ -498,6 +499,7 @@ final class WindowSwitcherService: ObservableObject {
 
         focusedPreviewTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
 
             await self?.runFocusedPreviewLoop(forWindowIdentifier: identifier)
         }
@@ -545,7 +547,9 @@ final class WindowSwitcherService: ObservableObject {
                 return
             }
 
-            if let image = await WorkspaceService.shared.liveFocusPreviewImage(for: currentWindow) {
+            let image = await WorkspaceService.shared.liveFocusPreviewImage(for: currentWindow)
+            guard !Task.isCancelled else { return }
+            if let image {
                 focusedPreview = FocusedWindowPreview(
                     windowIdentifier: identifier,
                     image: image,

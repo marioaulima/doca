@@ -262,7 +262,8 @@ final class WorkspaceService: ObservableObject {
 
         do {
             let shareableContent = try await shareableContentIncludingOffscreenWindows()
-            guard let shareableWindow = matchingShareableWindow(for: window, in: shareableContent.windows) else {
+            guard !Task.isCancelled,
+                  let shareableWindow = matchingShareableWindow(for: window, in: shareableContent.windows) else {
                 return false
             }
 
@@ -272,11 +273,15 @@ final class WorkspaceService: ObservableObject {
                 onFrame: onFrame
             )
             try await session.start()
+            // `stopLiveFocusPreview` can't stop a session that isn't stored yet.
+            guard !Task.isCancelled else {
+                session.stop()
+                return false
+            }
             liveFocusPreviewSession = session
             return true
         } catch {
             NSLog("[Docky] Live focus preview stream failed for \(window.windowIdentifier): \(error.localizedDescription)")
-            liveFocusPreviewSession = nil
             return false
         }
     }
