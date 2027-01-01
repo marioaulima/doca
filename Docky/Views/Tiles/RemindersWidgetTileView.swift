@@ -28,13 +28,7 @@ struct RemindersWidgetTileView: View {
                 let layout = layout(in: proxy.size)
 
                 ZStack {
-                    Color(nsColor: backgroundTintColor)
-                        .dockyGlassBorder(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-
-                    if !isWithinStack {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                    }
+                    WidgetSurface(cornerRadius: cornerRadius, isDetached: isExpanded)
 
                     content(layout: layout, now: context.date)
                 }
@@ -209,12 +203,6 @@ struct RemindersWidgetTileView: View {
             detailFontSize: min(minSide * 0.12, 13) * textScale,
             emptyIconSize: min(minSide * 0.28, 28)
         )
-    }
-
-    private var backgroundTintColor: NSColor {
-        let tint = reminders.snapshot?.primaryItem.map { accentColor(for: $0, now: Date()) } ?? .systemYellow
-
-        return NSColor.windowBackgroundColor.blended(withFraction: 0.18, of: tint) ?? .windowBackgroundColor
     }
 
     private var emptyTitle: String {

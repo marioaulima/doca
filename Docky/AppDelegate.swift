@@ -32,6 +32,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         #if DEBUG
         // Must run first: it exits before anything touches the system Dock.
         if WidgetSnapshotRenderer.runIfRequested() { return }
+        if SettingsSnapshotRenderer.runIfRequested() { return }
         #endif
 
         // Not plain `.userInitiated`: that also disables idle system sleep,

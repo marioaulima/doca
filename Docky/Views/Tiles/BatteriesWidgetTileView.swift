@@ -28,13 +28,7 @@ struct BatteriesWidgetTileView: View {
                 let layout = layout(in: proxy.size, visibleDeviceCount: currentVisibleDeviceCount)
 
                 ZStack {
-                    Color(nsColor: backgroundTintColor)
-                        .dockyGlassBorder(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-
-                    if !isWithinStack {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                    }
+                    WidgetSurface(cornerRadius: cornerRadius, isDetached: isExpanded)
 
                     content(layout: layout)
                 }
@@ -251,10 +245,6 @@ struct BatteriesWidgetTileView: View {
             chargeBadgeDiameter: min(circleDiameter * 0.24, 16),
             chargeBadgeOffset: min(circleDiameter * 0.05, 4)
         )
-    }
-
-    private var backgroundTintColor: NSColor {
-        .windowBackgroundColor
     }
 
     private func accentColor(for device: BatteryDeviceSnapshot) -> NSColor {

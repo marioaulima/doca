@@ -104,6 +104,7 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
         .onHover { isHovering in
             WidgetExpansionWindowController.shared.setPreviewHovered(isHovering, sourceTileID: sourceTileID)
         }
+        .docaTone()
 
         let finalOrigin = frameOrigin(for: windowSize, sourceFrame: sourceFrame)
         let slide = slideOffsetVector()

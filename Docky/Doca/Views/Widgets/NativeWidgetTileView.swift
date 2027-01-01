@@ -27,7 +27,7 @@ struct NativeWidgetTileView: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background { WidgetSurface(cornerRadius: cornerRadius, tint: nil) }
+            .background { WidgetSurface(cornerRadius: cornerRadius, isDetached: context.isExpanded) }
             .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
     }
 

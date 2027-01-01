@@ -11,6 +11,8 @@ struct WidgetSurface: View {
     let cornerRadius: CGFloat
     /// Fills the tile with this color when widgets are colorful.
     var tint: Color?
+    /// True when the tile floats in its own panel, with no dock behind it.
+    var isDetached = false
 
     @Environment(\.colorScheme) private var colorScheme
     private let preferences = DocaPreferences.shared
@@ -24,7 +26,7 @@ struct WidgetSurface: View {
     }
 
     var body: some View {
-        if preferences.showsWidgetTileBackgrounds {
+        if preferences.showsWidgetTileBackgrounds || isDetached {
             fill
                 .overlay { shape.strokeBorder(borderGradient, lineWidth: 1) }
         } else {
@@ -46,10 +48,12 @@ struct WidgetSurface: View {
                         )
                     )
                 }
-        } else if preferences.dockStyle == .transparent {
-            // No dock behind the tile, so it needs its own blur to stay
+        } else if isDetached || preferences.dockStyle == .transparent {
+            // No dock behind the tile, so it needs its own glass to stay
             // readable over any wallpaper.
-            shape.fill(.regularMaterial)
+            shape
+                .fill(frost)
+                .dockyGlass(.regular, in: shape)
         } else {
             shape.fill(frost)
         }

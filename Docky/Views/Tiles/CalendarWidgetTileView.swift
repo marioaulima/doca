@@ -54,13 +54,7 @@ struct CalendarWidgetTileView: View {
                 let expandedLayout = expandedLayout(in: proxy.size)
 
                 ZStack {
-                    Color(nsColor: backgroundTintColor)
-                        .dockyGlassBorder(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-
-                    if !isWithinStack {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                    }
+                    WidgetSurface(cornerRadius: cornerRadius, isDetached: isExpanded)
 
                     content(layout: layout, now: context.date)
                         .opacity(isExpandedPreviewOpen && isExpanded ? 0 : 1)
@@ -428,10 +422,6 @@ struct CalendarWidgetTileView: View {
         }
         .font(.system(size: layout.detailFontSize, weight: .medium))
         .foregroundStyle(Color.primary.opacity(opacity))
-    }
-
-    private var backgroundTintColor: NSColor {
-        NSColor.windowBackgroundColor
     }
 
     private func shouldShowLocation(for event: CalendarEventSnapshot) -> Bool {

@@ -21,7 +21,17 @@ struct WidgetTileView: View {
         Group {
             kindView
         }
+        .grayscale(dropsColor ? 1 : 0)
         .environment(\.widgetTextScale, DockyPreferences.shared.widgetTextScale)
+    }
+
+    /// Doca's own widgets pick monochrome colors themselves, and a photo
+    /// frame should keep showing the photo as it is.
+    private var dropsColor: Bool {
+        switch tile.kind {
+        case .native, .photoFrame: false
+        default: DocaPreferences.shared.widgetColorMode == .monochrome
+        }
     }
 
     @ViewBuilder

@@ -56,6 +56,7 @@ struct MainWindowView: View {
         .padding(isVertical ? .top : .leading, layoutService.alongAxisLeadingInset)
         .padding(isVertical ? .bottom : .trailing, layoutService.alongAxisTrailingInset)
         .compositingGroup()
+        .docaTone()
     }
 
     private var isTrackingMagnification: Bool {
@@ -72,8 +73,25 @@ struct MainWindowView: View {
     }
 
 
+    /// A theme that brings its own dock background keeps it, whatever dock
+    /// style is selected.
+    private var themeOwnsChrome: Bool {
+        let window = ThemeManager.shared.activeManifest?.appearance.window
+        return window?.tintColor != nil || window?.backgroundImage != nil
+    }
+
     @ViewBuilder
     private func chromeBackground() -> some View {
+        if themeOwnsChrome || DocaPreferences.shared.dockStyle == .glass {
+            glassChromeBackground()
+        } else {
+            let shape = UnevenRoundedRectangle(cornerRadii: chromeCornerRadii, style: .continuous)
+            DockStyleBackground(style: DocaPreferences.shared.dockStyle, shape: shape)
+        }
+    }
+
+    @ViewBuilder
+    private func glassChromeBackground() -> some View {
         let radii = chromeCornerRadii
         backgroundFill(radii: radii)
             .background {
@@ -137,6 +155,11 @@ struct MainWindowView: View {
                 } else {
                     Color(nsColor: preferences.effectiveWindowTintColor)
                         .opacity(preferences.effectiveWindowTintOpacity)
+                        .overlay {
+                            if !themeOwnsChrome {
+                                DocaPreferences.shared.dockTone.glassWash
+                            }
+                        }
                 }
             }
             .clipped()
