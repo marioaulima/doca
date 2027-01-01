@@ -29,6 +29,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var appNapActivity: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ aNotification: Notification) {
+        #if DEBUG
+        // Must run first: it exits before anything touches the system Dock.
+        if WidgetSnapshotRenderer.runIfRequested() { return }
+        #endif
+
         // Not plain `.userInitiated`: that also disables idle system sleep,
         // which would keep the Mac awake for as long as Docky runs.
         appNapActivity = ProcessInfo.processInfo.beginActivity(

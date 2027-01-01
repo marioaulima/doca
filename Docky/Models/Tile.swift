@@ -115,6 +115,8 @@ enum WidgetKind: Codable, Identifiable, Hashable {
     /// "com.example.MyWidget"); the live registration is owned by
     /// ExternalWidgetRegistry.
     case external(String)
+    /// Widget that ships with Doca and is described by `NativeWidget`.
+    case native(NativeWidget)
 
     nonisolated static let builtInCases: [WidgetKind] = [
         .calendar,
@@ -126,7 +128,7 @@ enum WidgetKind: Codable, Identifiable, Hashable {
         .weather,
         .search,
         .photoFrame,
-    ]
+    ] + NativeWidget.allCases.map(WidgetKind.native)
 
     /// Round-trips through DockyPreferences / persistence as a single
     /// string. External widgets use an `external:<identifier>` prefix
@@ -144,6 +146,7 @@ enum WidgetKind: Codable, Identifiable, Hashable {
         case .search: "search"
         case .photoFrame: "photoFrame"
         case .external(let identifier): "external:\(identifier)"
+        case .native(let widget): widget.persistedValue
         }
     }
 
@@ -152,6 +155,10 @@ enum WidgetKind: Codable, Identifiable, Hashable {
             let identifier = String(rawValue.dropFirst("external:".count))
             guard !identifier.isEmpty else { return nil }
             self = .external(identifier)
+            return
+        }
+        if let widget = NativeWidget(persistedValue: rawValue) {
+            self = .native(widget)
             return
         }
         switch rawValue {
@@ -209,6 +216,8 @@ enum WidgetKind: Codable, Identifiable, Hashable {
             String(localized: "Photo Frame")
         case .external(let identifier):
             ExternalWidgetRegistry.shared.metadata(for: identifier)?.displayName ?? identifier
+        case .native(let widget):
+            widget.title
         }
     }
 
@@ -220,6 +229,8 @@ enum WidgetKind: Codable, Identifiable, Hashable {
             TileSpan.allCases
         case .external(let identifier):
             ExternalWidgetRegistry.shared.metadata(for: identifier)?.supportedSpans ?? TileSpan.allCases
+        case .native(let widget):
+            widget.supportedSpanCounts.compactMap(TileSpan.init(rawValue:))
         }
     }
 
@@ -231,6 +242,8 @@ enum WidgetKind: Codable, Identifiable, Hashable {
             .standard
         case .external(let identifier):
             ExternalWidgetRegistry.shared.metadata(for: identifier)?.expansionExtent ?? .standard
+        case .native:
+            .standard
         }
     }
 
@@ -247,6 +260,8 @@ enum WidgetKind: Codable, Identifiable, Hashable {
             false
         case .external(let identifier):
             ExternalWidgetRegistry.shared.metadata(for: identifier)?.isExpandable ?? false
+        case .native(let widget):
+            widget.isExpandable
         }
     }
 }

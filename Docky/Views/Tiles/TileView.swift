@@ -2185,6 +2185,21 @@ struct TileView: View {
             }
             actions.append(widgetRemovalAction(for: widget))
             return actions
+        case .native(let native):
+            var actions = NativeWidgetActions.contextActions(for: native, settings: widget.settings)
+            if !actions.isEmpty {
+                actions.append(.divider)
+            }
+            if let spanMenuAction = widgetSpanMenuAction(for: widget) {
+                actions.append(spanMenuAction)
+                actions.append(.divider)
+            }
+            if let settingsAction = widgetSettingsAction(for: widget) {
+                actions.append(settingsAction)
+                actions.append(.divider)
+            }
+            actions.append(widgetRemovalAction(for: widget))
+            return actions
         }
     }
 
@@ -2365,6 +2380,8 @@ struct TileView: View {
             }
         case .external:
             break
+        case .native(let native):
+            NativeWidgetActions.handleTap(on: native, settings: widget.settings)
         }
     }
 

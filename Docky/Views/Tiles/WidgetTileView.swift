@@ -111,6 +111,17 @@ struct WidgetTileView: View {
             )
             .dockyGlass(.regular, in: .rect(cornerRadius: cornerRadius))
             .dockyGlassBorder(in: .rect(cornerRadius: cornerRadius))
+        case .native(let widget):
+            NativeWidgetTileView(
+                context: NativeWidgetContext(
+                    widget: widget,
+                    span: renderedSpan.rawValue,
+                    isExpanded: isExpanded,
+                    isWithinStack: isWithinStack,
+                    settings: tile.settings
+                ),
+                cornerRadius: cornerRadius
+            )
         }
     }
 }
