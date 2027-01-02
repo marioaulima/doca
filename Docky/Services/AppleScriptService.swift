@@ -475,6 +475,13 @@ private extension AppleScriptService {
         \(activationScript)tell application id "com.apple.systemevents"
             tell application process "\(processName.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))"
                 set menuPath to {\(quotedPath)}
+                -- Some apps make their menus a while after they have launched.
+                repeat 50 times
+                    try
+                        if (count of menu bar items of menu bar 1) > 2 then exit repeat
+                    end try
+                    delay 0.1
+                end repeat
                 set currentMenuBar to menu bar 1
                 set currentElement to missing value
                 repeat with itemIndex from 1 to count of menuPath

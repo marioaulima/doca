@@ -308,20 +308,37 @@ final class WorkspaceService: ObservableObject {
 
     /// Puts an app in front so that its menu can be used. A click on its icon
     /// would also open, restore, hide or switch its windows.
-    func bringForward(bundleIdentifier: String) async {
+    ///
+    /// - Parameter needsWindow: Brings a minimized window back when the app has
+    ///   no other one.
+    func bringForward(bundleIdentifier: String, needsWindow: Bool = false) async {
         func runningApp() -> NSRunningApplication? {
             NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first
         }
-        guard runningApp() == nil else {
-            focusApplication(bundleIdentifier: bundleIdentifier)
-            return
+        if runningApp() == nil {
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else { return }
+            openApplication(at: url)
         }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else { return }
-        openApplication(at: url)
         // It has no menu before that.
         for _ in 0..<100 where runningApp()?.isFinishedLaunching != true {
             try? await Task.sleep(for: .milliseconds(100))
         }
+        if needsWindow, let app = runningApp(), let window = minimizedWindow(ofAppWithoutAnother: app) {
+            restoreMinimizedWindow(window)
+        } else {
+            focusApplication(bundleIdentifier: bundleIdentifier)
+        }
+    }
+
+    /// The window minimized last, if every window of the app is.
+    private func minimizedWindow(ofAppWithoutAnother app: NSRunningApplication) -> AppWindow? {
+        guard let bundleIdentifier = app.bundleIdentifier else { return nil }
+        let windows = appWindows(bundleIdentifier: bundleIdentifier)
+        guard windows.allSatisfy(\.isMinimized),
+              windowOnAnotherSpace(pid: app.processIdentifier, ignoring: Set(windows.compactMap(\.cgWindowID))) == nil else {
+            return nil
+        }
+        return WindowRegistry.shared.mostRecentlyMinimized(bundleIdentifier: bundleIdentifier)
     }
 
     func focusApplication(bundleIdentifier: String) {

@@ -20,7 +20,7 @@ final class MenuClickService {
         }
 
         if action.requiresFrontmost {
-            await WorkspaceService.shared.bringForward(bundleIdentifier: targetApp)
+            await WorkspaceService.shared.bringForward(bundleIdentifier: targetApp, needsWindow: action.needsWindow == true)
             try? await Task.sleep(for: .milliseconds(250))
         }
 

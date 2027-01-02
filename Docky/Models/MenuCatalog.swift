@@ -195,6 +195,8 @@ struct CatalogActionDefinition: Codable, Identifiable {
     let script: String?
     let path: [String]?
     let requiresFrontmost: Bool
+    /// The menu item is off without a window, so a minimized one comes back.
+    let needsWindow: Bool?
     let holdOption: Bool
     let symbol: String?
 }
