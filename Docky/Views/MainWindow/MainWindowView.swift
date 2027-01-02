@@ -28,6 +28,7 @@ struct MainWindowView: View {
             // past it along the axis (see `alongAxisLeadingInset`).
             .padding(isVertical ? .top : .leading, layoutService.alongAxisLeadingInset)
             .padding(isVertical ? .bottom : .trailing, layoutService.alongAxisTrailingInset)
+            .padding(layoutService.windowInsets)
             .compositingGroup()
             .docaTone()
             .environment(\.dockLayout, layoutService)
@@ -50,7 +51,25 @@ struct DockChromeView: View {
 
     var body: some View {
         chromeBackground()
+            // Nearly invisible on purpose: a fully clear area would let clicks
+            // between the dock and the edge of the display fall through to the
+            // window below. It goes on behind the dock, because the outermost
+            // point of such a fill does not take clicks. Anything less
+            // transparent would show the window's blur.
+            .background {
+                Color.black.opacity(0.001)
+                    .padding(edgeSet, -layoutService.edgeInset)
+            }
             .allowsHitTesting(true)
+    }
+
+    private var edgeSet: Edge.Set {
+        switch layoutService.position {
+        case .top: .top
+        case .bottom: .bottom
+        case .left: .leading
+        case .right: .trailing
+        }
     }
 
     /// A theme that brings its own dock background keeps it, whatever dock
@@ -293,8 +312,13 @@ final class ClickThroughHostingView: NSHostingView<MainWindowView> {
         true
     }
 
+    /// Where the drag is, on the same tile that a click there would be on.
+    private func location(of sender: any NSDraggingInfo) -> CGPoint {
+        rootView.layoutService.tileRow.movedOntoTiles(convert(sender.draggingLocation, from: nil))
+    }
+
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        let location = convert(sender.draggingLocation, from: nil)
+        let location = location(of: sender)
         let urls = readURLs(from: sender)
         let pasteboardTypes = sender.draggingPasteboard.types?.map(\.rawValue) ?? []
         if let kind = DockDragService.resolvePreview(from: urls) {
@@ -339,7 +363,7 @@ final class ClickThroughHostingView: NSHostingView<MainWindowView> {
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        let location = convert(sender.draggingLocation, from: nil)
+        let location = location(of: sender)
         if DockDragService.shared.kind != nil {
             DockDragService.shared.updateCursor(location, in: rootView.layoutService)
             updateSystemDragImageVisibility(in: sender)

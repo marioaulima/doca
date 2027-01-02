@@ -542,10 +542,8 @@ struct TileView: View {
     var body: some View {
         #if DEBUG
         let _ = DockBenchmark.tileBodies += 1
-        tileBody.onReceive(DockBenchmark.hovered) { updateHoverState(isHovering: $0 == tile.id) }
-        #else
-        tileBody
         #endif
+        tileBody
     }
 
     private var tileBody: some View {
@@ -579,13 +577,21 @@ struct TileView: View {
                 }
             }
             .contentShape(Rectangle())
-            .onHover(perform: updateHoverState)
+            // Not `onHover`, which hears of the pointer late and only on the
+            // tile itself, and not in the space between it and the edge.
+            .onReceive(layout.hoveredTileID) { updateHoverState(isHovering: $0 == tile.id && !isDragging) }
             .onTapGesture(perform: handleTap)
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .global)
             } action: { newFrame in
                 globalTileFrame = newFrame
                 if isTooltipPresented { TileTooltipController.shared.tileDidMove() }
+            }
+            .onGeometryChange(for: CGRect?.self) { proxy in
+                let tile = proxy.frame(in: .global)
+                return proxy.bounds(of: .scrollView)?.offsetBy(dx: tile.minX, dy: tile.minY)
+            } action: { viewport in
+                layout.scrollViewports[tile.id] = viewport
             }
             .onChange(of: isHovering) { isHovering in
                 TilePressService.shared.registerHover(tileID: sourceID, isHovering: isHovering)
@@ -1214,21 +1220,8 @@ struct TileView: View {
         }
     }
 
-    private func updateHoverState(isHovering newValue: Bool) {
-        guard expandableWidget != nil else {
-            applyHoverState(newValue)
-            return
-        }
-
-        if newValue {
-            applyHoverState(true)
-            return
-        }
-
-        applyHoverState(false)
-    }
-
-    private func applyHoverState(_ isHovering: Bool) {
+    private func updateHoverState(isHovering: Bool) {
+        guard isHovering != self.isHovering else { return }
         self.isHovering = isHovering
         updateWindowPreviewPresentation(isHovering: isHovering)
         updateTooltipPresentation()

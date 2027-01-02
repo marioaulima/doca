@@ -3,6 +3,7 @@
 //  Docky
 //
 
+import Combine
 import CoreGraphics
 import Foundation
 import Observation
@@ -47,6 +48,9 @@ final class DockLayoutService {
     /// pads itself by these amounts to stay at its resting position.
     private(set) var alongAxisLeadingInset: CGFloat = 0
     private(set) var alongAxisTrailingInset: CGFloat = 0
+    /// Space between the dock and the sides of its window. On the side of its
+    /// edge it goes on to the edge of the display.
+    private(set) var windowInsets = EdgeInsets()
 
     /// The edge this dock hangs from. Magnified icons, popovers and tooltips
     /// open away from it. On a floating dock this is the nearest edge, not the
@@ -59,7 +63,15 @@ final class DockLayoutService {
 
     /// Tile frames in the dock view's coordinates, for AppKit-side hit tests.
     /// Not observed: the tile canvas writes it after every layout.
-    @ObservationIgnored var tileFrames: [String: CGRect] = [:]
+    @ObservationIgnored var tileFrames: [String: CGRect] = [:] {
+        didSet { window?.tilesDidMove() }
+    }
+    /// For a tile in a section that scrolls, the part of the dock that shows
+    /// the section. The tiles out of view are still laid out past it.
+    @ObservationIgnored var scrollViewports: [String: CGRect] = [:]
+    /// The tile under the pointer. A subject and not observed, so that it
+    /// redraws only the tile the pointer left and the one it entered.
+    @ObservationIgnored let hoveredTileID = CurrentValueSubject<String?, Never>(nil)
     /// Dividers and spacers. Outside edit mode they do nothing when clicked,
     /// so a floating dock can be dragged by them.
     @ObservationIgnored var structuralTileIDs: Set<String> = []
@@ -89,6 +101,24 @@ final class DockLayoutService {
         (_position, _alignment, _chromeSize)
     }
 
+    /// The tiles that can be pointed at.
+    var tileRow: DockTileRow {
+        let visible = tileFrames.compactMap { id, frame in
+            tileMotion.isLeaving(id) ? nil : (id, scrollViewports[id].map(frame.intersection) ?? frame)
+        }
+        return DockTileRow(edge: _position, tiles: Dictionary(uniqueKeysWithValues: visible))
+    }
+
+    /// Space between the dock and the side of the window at its edge.
+    var edgeInset: CGFloat {
+        switch position {
+        case .top: windowInsets.top
+        case .bottom: windowInsets.bottom
+        case .left: windowInsets.leading
+        case .right: windowInsets.trailing
+        }
+    }
+
     func setArrangement(
         position: ResolvedDockWindowPosition,
         alignment: DockAlignment,
@@ -106,6 +136,10 @@ final class DockLayoutService {
         if abs(_alongAxisTrailingInset - trailing) > 0.0001 {
             alongAxisTrailingInset = trailing
         }
+    }
+
+    func setWindowInsets(_ insets: EdgeInsets) {
+        if _windowInsets != insets { windowInsets = insets }
     }
 
     func setContentScale(_ scale: CGFloat) {
