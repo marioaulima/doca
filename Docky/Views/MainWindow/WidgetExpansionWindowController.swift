@@ -180,9 +180,13 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
 
         pendingDismissTask?.cancel()
         pendingDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled else { return }
-            guard self.currentTileID == sourceTileID, !self.isPreviewHovered else { return }
+            // The pointer can be in the panel longer than this before an
+            // event says so, or cross it without one.
+            repeat {
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { return }
+                guard self.currentTileID == sourceTileID, !self.isPreviewHovered else { return }
+            } while self.window?.frame.contains(NSEvent.mouseLocation) == true
             self.dismiss(sourceTileID: sourceTileID)
         }
     }
@@ -194,7 +198,8 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
         if isHovered {
             pendingDismissTask?.cancel()
             pendingDismissTask = nil
-        } else {
+        } else if dock.hoveredTileID.value.map(dock.sourceID(for:)) != sourceTileID {
+            // On its icon again, the pointer closes it when it leaves that.
             requestDismiss(sourceTileID: sourceTileID)
         }
     }
