@@ -627,6 +627,15 @@ struct TileView: View {
                 guard isShown || !isMouseDown else { return }
                 updateTooltipPresentation()
             }
+            .onChange(of: activity.isDragged) { isDragged in
+                // The tile counts as hovered all the way, also when Escape sends
+                // its icon home while the pointer is somewhere else.
+                let pointer = NSEvent.mouseLocation, dock = layout.window?.frame ?? .zero
+                guard isDragged || globalTileFrame.contains(
+                    CGPoint(x: pointer.x - dock.minX, y: dock.maxY - pointer.y)
+                ) else { return }
+                updateTooltipPresentation()
+            }
             .onChange(of: activity.isSpringLoaded) { isSpringLoaded in
                 guard isSpringLoaded else { return }
                 switch tile.content {
@@ -1408,6 +1417,7 @@ struct TileView: View {
             && !isAppFolderListMenuPresented
             && !isContextMenuPresented
             && !activity.showsWindowPreview
+            && !activity.isDragged
             && !isSwitchingPreview
     }
 

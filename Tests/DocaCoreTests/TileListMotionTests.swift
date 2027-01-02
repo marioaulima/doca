@@ -20,6 +20,11 @@ struct TileListMotionTests {
         Item(id: id, isGap: false, isCollapsed: true)
     }
 
+    /// An app that is open, or kept in the dock.
+    private static func app(_ id: String) -> Item {
+        Item(id: id, isGap: false, isCollapsed: false, app: String(id.drop { $0 != ":" }))
+    }
+
     private static func started(_ items: [Item]) -> TileListMotion {
         var motion = TileListMotion()
         motion.update(to: items, at: -10, animated: true)
@@ -99,6 +104,58 @@ struct TileListMotionTests {
         #expect(!motion.isMoving(at: 0))
     }
 
+    // MARK: Running and pinned
+
+    /// "Keep in Dock", which only gives the app another tile.
+    @Test func anAppThatIsKeptStaysPut() {
+        var motion = Self.started(Self.items("a") + [Self.app("running:x")] + Self.items("b"))
+        motion.update(to: Self.items("a") + [Self.app("pinned:x")] + Self.items("b"), at: 0, animated: true)
+        #expect(motion.order == ["a", "pinned:x", "b"])
+        #expect(motion.presence(of: "pinned:x", at: 0) == 1)
+        #expect(!motion.isMoving(at: 0))
+    }
+
+    @Test func anAppThatIsNoLongerKeptStaysPut() {
+        var motion = Self.started(Self.items("a") + [Self.app("pinned:x")] + Self.items("b"))
+        motion.update(to: Self.items("a") + [Self.app("running:x")] + Self.items("b"), at: 0, animated: true)
+        #expect(motion.order == ["a", "running:x", "b"])
+        #expect(motion.presence(of: "running:x", at: 0) == 1)
+        #expect(!motion.isMoving(at: 0))
+    }
+
+    /// The divider before the running apps goes with the last of them.
+    @Test func onlyTheDividerClosesWhenTheLastRunningAppIsKept() {
+        var motion = Self.started(Self.items("a", "divider") + [Self.app("running:x")] + Self.items("b"))
+        motion.update(to: Self.items("a") + [Self.app("pinned:x")] + Self.items("b"), at: 0, animated: true)
+        #expect(motion.order == ["a", "divider", "pinned:x", "b"])
+        #expect(motion.presence(of: "pinned:x", at: 0) == 1)
+        #expect(motion.presence(of: "divider", at: Self.half) == 0.5)
+    }
+
+    @Test func onlyTheDividerOpensWhenTheFirstRunningAppComesBack() {
+        var motion = Self.started(Self.items("a") + [Self.app("pinned:x")] + Self.items("b"))
+        motion.update(to: Self.items("a", "divider") + [Self.app("running:x")] + Self.items("b"), at: 0, animated: true)
+        #expect(motion.order == ["a", "divider", "running:x", "b"])
+        #expect(motion.presence(of: "running:x", at: 0) == 1)
+        #expect(motion.presence(of: "divider", at: 0) == 0)
+        #expect(motion.presence(of: "divider", at: Self.half) == 0.5)
+    }
+
+    @Test func anAppThatMovesClosesThereAndOpensHere() {
+        var motion = Self.started(Self.items("a", "b") + [Self.app("running:x")])
+        motion.update(to: Self.items("a") + [Self.app("pinned:x")] + Self.items("b"), at: 0, animated: true)
+        #expect(motion.order == ["a", "pinned:x", "b", "running:x"])
+        #expect(motion.presence(of: "pinned:x", at: Self.half) == 0.5)
+        #expect(motion.presence(of: "running:x", at: Self.half) == 0.5)
+    }
+
+    @Test func anotherAppInTheSamePlaceOpensAsUsual() {
+        var motion = Self.started(Self.items("a") + [Self.app("running:x")])
+        motion.update(to: Self.items("a") + [Self.app("pinned:y")], at: 0, animated: true)
+        #expect(motion.presence(of: "pinned:y", at: 0) == 0)
+        #expect(motion.presence(of: "running:x", at: 0) == 1)
+    }
+
     // MARK: Gaps
 
     @Test func liftingATileLeavesAGapOfTheSameSize() {
@@ -148,6 +205,16 @@ struct TileListMotionTests {
         #expect(motion.presence(of: "pinned:x", at: 0) == 1)
         // The divider had nothing after it any more, so it closes as usual.
         #expect(motion.order == ["a", "pinned:x", "b", "divider"])
+        #expect(motion.presence(of: "divider", at: Self.half) == 0.5)
+    }
+
+    /// The only open app, dropped behind the last one that is kept. The divider
+    /// before it leaves at the same time.
+    @Test func aDropBesideATileThatLeavesTakesTheGap() {
+        var motion = Self.started(Self.items("a", "gap:1", "divider") + [Self.collapsed("running:x")] + Self.items("b"))
+        motion.update(to: Self.items("a", "pinned:x", "b"), at: 0, animated: true)
+        #expect(motion.order == ["a", "pinned:x", "divider", "b"])
+        #expect(motion.presence(of: "pinned:x", at: 0) == 1)
         #expect(motion.presence(of: "divider", at: Self.half) == 0.5)
     }
 

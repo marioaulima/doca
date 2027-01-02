@@ -247,6 +247,7 @@ final class TileStore: ObservableObject {
             return false
         }
 
+        if pinned { liftOutOfFolder(bundleIdentifier: bundleIdentifier) }
         var pinnedItems = preferences.pinnedItems
 
         if pinned {
@@ -270,6 +271,14 @@ final class TileStore: ObservableObject {
         refreshPinnedTilesFromPreferences()
         rebuildTiles()
         return true
+    }
+
+    /// An app with a tile of its own is not in a folder as well.
+    private func liftOutOfFolder(bundleIdentifier: String) {
+        guard let folderItem = preferences.pinnedItems.first(where: {
+            $0.kind == .appFolder && $0.folderBundleIdentifiers.contains(bundleIdentifier)
+        }) else { return }
+        removeAppFromFolder(tileID: Self.pinnedTileID(for: folderItem), bundleIdentifier: bundleIdentifier)
     }
 
     /// The saved tiles the dock shows now, in order.
@@ -415,14 +424,7 @@ final class TileStore: ObservableObject {
         // tile. Without this `isPinned` returns true (via folder
         // membership) but no top-level `.app` tile exists, and pinApp
         // bails out, the drop snaps back to Finder.
-        if let folderItem = preferences.pinnedItems.first(where: {
-            $0.kind == .appFolder && $0.folderBundleIdentifiers.contains(bundleIdentifier)
-        }) {
-            removeAppFromFolder(
-                tileID: Self.pinnedTileID(for: folderItem),
-                bundleIdentifier: bundleIdentifier
-            )
-        }
+        liftOutOfFolder(bundleIdentifier: bundleIdentifier)
 
         if !isPinned(bundleIdentifier: bundleIdentifier) {
             guard setPinnedApp(bundleIdentifier: bundleIdentifier, pinned: true) else {
@@ -957,7 +959,7 @@ final class TileStore: ObservableObject {
 
     /// - Parameter ids: The trailing tiles the dock shows, in their new order.
     func setTrailingTileOrder(ids: [String]) {
-        preferences.trailingItems = SavedTileOrder.reordered(preferences.trailingItems, shown: ids) {
+        preferences.trailingItems = SavedTileOrder.reordered(trailingItemsWithTrash, shown: ids) {
             Self.trailingTileID(for: $0)
         }
         refreshTrailingTilesFromPreferences()
@@ -967,7 +969,7 @@ final class TileStore: ObservableObject {
     /// - Parameter destinationIndex: Counted among the trailing tiles the dock
     ///   shows.
     func insertTrailingItem(_ item: TrailingTileItem, at destinationIndex: Int) {
-        var trailingItems = preferences.trailingItems
+        var trailingItems = trailingItemsWithTrash
         logTrailingItems("Before insertTrailingItem")
         trailingItems.insert(item, at: SavedTileOrder.insertionIndex(
             destinationIndex, in: trailingItems.map { Self.trailingTileID(for: $0) }, shown: shownTrailingTileIDs
@@ -1936,13 +1938,15 @@ final class TileStore: ObservableObject {
         }
     }
 
-    private func refreshTrailingTilesFromPreferences() {
-        var visibleItems = preferences.trailingItems
-        if !visibleItems.contains(where: { $0.kind == .trash }) {
-            visibleItems.append(.trash())
-        }
+    /// The dock always has a Trash, but a new profile does not save one. It has
+    /// to be saved before anything can move past it.
+    private var trailingItemsWithTrash: [TrailingTileItem] {
+        let items = preferences.trailingItems
+        return items.contains { $0.kind == .trash } ? items : items + [.trash()]
+    }
 
-        trailingTiles = visibleItems.compactMap(trailingTile(for:))
+    private func refreshTrailingTilesFromPreferences() {
+        trailingTiles = trailingItemsWithTrash.compactMap(trailingTile(for:))
     }
 
     private func suggestAppFolderNameIfNeeded(folderID: String, expectedDisplayName: String, apps: [AppTile]) {

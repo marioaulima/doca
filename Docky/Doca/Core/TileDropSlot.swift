@@ -53,6 +53,15 @@ nonisolated struct TileDropSlot: Equatable, Sendable {
         } ?? tiles.count
     }
 
+    /// The place beside a pinned tile that the gap reaches without passing it,
+    /// so the tile stays under the pointer.
+    /// - Parameter gap: Nil for one that is not among the pinned tiles. What
+    ///   comes from there comes from behind them.
+    static func index(beside tile: Int, from gap: Int?) -> Int {
+        guard let gap, gap <= tile else { return tile + 1 }
+        return tile
+    }
+
     /// Where to put the gap in a list that still holds tiles taking no room.
     static func offset(ofIndex index: Int, isShown: [Bool]) -> Int {
         var remaining = index

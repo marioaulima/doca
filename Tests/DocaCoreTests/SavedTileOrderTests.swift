@@ -27,7 +27,13 @@ struct SavedTileOrderTests {
         #expect(reordered(["a", "b", "trash"], shown: ["b", "a"]) == ["b", "a", "trash"])
     }
 
-    /// A Trash that was never saved is shown all the same.
+    /// The store adds a Trash that was never saved before it asks.
+    @Test func movesATileInFrontOfAndBehindTheTrash() {
+        #expect(reordered(["a", "trash"], shown: ["trash", "a"]) == ["trash", "a"])
+        #expect(SavedTileOrder.insertionIndex(1, in: ["trash"], shown: ["trash"]) == 1)
+        #expect(SavedTileOrder.insertionIndex(0, in: ["trash"], shown: ["trash"]) == 0)
+    }
+
     @Test func ignoresATileThatIsNotSaved() {
         #expect(reordered(["a", "b"], shown: ["b", "a", "trash"]) == ["b", "a"])
     }
