@@ -107,14 +107,19 @@ final class MainWindowContainerView: NSView {
     /// rests, and starts again with the next mouse-moved event or when the
     /// tiles move under the pointer.
     func startPointerPolling() {
-        // Also for a poll that is on. It stood still while a menu was open, and
-        // would end before it looks at what is under the pointer now.
-        lastPolledPointerLocation = nil
         guard pointerDisplayLink == nil else { return }
         let link = displayLink(target: self, selector: #selector(pollPointer(_:)))
         // Not `.common`: the dock must hold still while a context menu tracks.
         link.add(to: .main, forMode: .default)
         pointerDisplayLink = link
+        lastPolledPointerLocation = nil
+    }
+
+    /// For when a menu closes. A poll that is on stood still meanwhile, and
+    /// would end before it looks at what is under the pointer now.
+    func restartPointerPolling() {
+        stopPointerPolling()
+        startPointerPolling()
     }
 
     private func stopPointerPolling() {
@@ -775,7 +780,7 @@ final class MainWindow: NSPanel {
                 guard let self, self.isMenuOpen else { return }
                 self.isMenuOpen = false
                 self.scheduleHideIfNeeded()
-                self.container?.startPointerPolling()
+                self.container?.restartPointerPolling()
             }
             .store(in: &cancellables)
     }
