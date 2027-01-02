@@ -118,18 +118,21 @@ final class WorkspaceService: ObservableObject {
         let accessibilityGranted = PermissionsService.shared.accessibility == .granted
         let windows = appWindows(bundleIdentifier: bundleIdentifier)
         let visibleWindows = windows.filter { !$0.isMinimized }
+        let isFrontmost = !runningApp.isHidden
+            && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleIdentifier
+        var windowElsewhere: CGWindowID?
         let action = AppClick.action(
             isStarting: !runningApp.isFinishedLaunching,
-            isFrontmost: !runningApp.isHidden
-                && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleIdentifier,
+            isFrontmost: isFrontmost,
             windows: accessibilityGranted
                 ? .init(visible: visibleWindows.count, minimized: windows.count - visibleWindows.count)
                 : nil
         ) {
-            hasWindowOnAnotherSpace(
+            windowElsewhere = windowOnAnotherSpace(
                 pid: runningApp.processIdentifier,
                 ignoring: Set(windows.compactMap(\.cgWindowID))
             )
+            return windowElsewhere != nil
         }
 
         switch action {
@@ -141,6 +144,11 @@ final class WorkspaceService: ObservableObject {
                 reopenApplication(at: appURL)
             }
         case .activate:
+            // Activating the app that is already in front doesn't change Spaces.
+            if isFrontmost, let windowElsewhere,
+               WindowRegistry.shared.bringForwardViaSLPS(pid: runningApp.processIdentifier, cgWindowID: windowElsewhere) {
+                return
+            }
             runningApp.unhide()
             runningApp.activateTransferringFrontmost(options: [.activateAllWindows])
         case .restoreMinimized:
@@ -151,24 +159,26 @@ final class WorkspaceService: ObservableObject {
         }
     }
 
-    /// Whether the window server knows a live, ordinary window for `pid` that
-    /// isn't on the active Space (ordered-in filters stale closed-window entries).
-    private func hasWindowOnAnotherSpace(pid: pid_t, ignoring known: Set<CGWindowID>) -> Bool {
+    /// A live, ordinary window the window server knows for `pid` that isn't on
+    /// the active Space (ordered-in filters stale closed-window entries).
+    private func windowOnAnotherSpace(pid: pid_t, ignoring known: Set<CGWindowID>) -> CGWindowID? {
         guard let entries = CGWindowListCopyWindowInfo([], kCGNullWindowID) as? [[String: Any]] else {
-            return false
+            return nil
         }
         let connection = CGSMainConnectionID()
-        return entries.contains { entry in
+        for entry in entries {
             guard (entry[kCGWindowOwnerPID as String] as? pid_t) == pid,
                   (entry[kCGWindowLayer as String] as? Int) == 0,
                   ((entry[kCGWindowAlpha as String] as? Double) ?? 0) > 0,
                   (entry[kCGWindowIsOnscreen as String] as? Bool) != true,
                   let windowID = entry[kCGWindowNumber as String] as? CGWindowID,
-                  !known.contains(windowID) else {
-                return false
+                  !known.contains(windowID),
+                  SLSWindowIsOrderedIn(connection, windowID) else {
+                continue
             }
-            return SLSWindowIsOrderedIn(connection, windowID)
+            return windowID
         }
+        return nil
     }
 
     private func applyFrontmostAppTileClickBehavior(
@@ -653,6 +663,9 @@ final class WorkspaceService: ObservableObject {
         observers.append(frontmostToken)
 
         dockPresence = DockPresenceObserver { [weak self] app in
+            guard let self, let bundleIdentifier = app.bundleIdentifier else { return false }
+            return self.isRunning(bundleIdentifier: bundleIdentifier)
+        } onChange: { [weak self] app in
             self?.refreshRunningApps()
             WindowRegistry.shared.dockPresenceChanged(of: app)
         }
@@ -679,9 +692,10 @@ final class WorkspaceService: ObservableObject {
 
     /// Follows the registry's window list.
     ///
-    /// Also refreshes the running-apps list, to catch apps that never report
-    /// having finished launching. That lists every running app, so once per
-    /// burst of window changes is enough.
+    /// Also refreshes the running-apps list when an app opens its first window
+    /// or loses its last one, to catch apps that never report having finished
+    /// launching. That lists every running app, so it is not done for anything
+    /// else that happens to a window: some change their title all the time.
     private func subscribeToRegistry() {
         WindowRegistry.shared.$windows
             .receive(on: DispatchQueue.main)
@@ -691,6 +705,8 @@ final class WorkspaceService: ObservableObject {
             .store(in: &cancellables)
 
         WindowRegistry.shared.$windows
+            .map { Set($0.map(\.processIdentifier)) }
+            .removeDuplicates()
             .throttle(for: .milliseconds(100), scheduler: DispatchQueue.main, latest: true)
             .sink { [weak self] _ in
                 self?.refreshRunningApps()
@@ -1261,11 +1277,16 @@ private final class ShareableContentCache {
 /// apps do that each time their window opens or closes, and macOS only tells
 /// whoever observes the app itself.
 private final class DockPresenceObserver {
+    private let isKnown: (NSRunningApplication) -> Bool
     private let onChange: (NSRunningApplication) -> Void
     private var runningApps: NSKeyValueObservation?
-    private var policies: [NSRunningApplication: NSKeyValueObservation] = [:]
+    private var observations: [NSRunningApplication: [NSKeyValueObservation]] = [:]
 
-    init(onChange: @escaping (NSRunningApplication) -> Void) {
+    init(
+        isKnown: @escaping (NSRunningApplication) -> Bool,
+        onChange: @escaping (NSRunningApplication) -> Void
+    ) {
+        self.isKnown = isKnown
         self.onChange = onChange
         // The change only has the apps that came or went, so a helper process
         // starting doesn't go through every running app.
@@ -1277,14 +1298,32 @@ private final class DockPresenceObserver {
     }
 
     private func update(gone: [NSRunningApplication], new: [NSRunningApplication]) {
-        for app in gone where policies.removeValue(forKey: app) != nil {
+        for app in gone where observations.removeValue(forKey: app) != nil {
             // macOS doesn't always announce the end of an app that changed.
             if app.isTerminated { onChange(app) }
         }
         for app in new {
-            policies[app] = app.observe(\.activationPolicy) { [weak self] app, _ in
+            observations[app] = [app.observe(\.activationPolicy) { [weak self] app, _ in
                 DispatchQueue.main.async { self?.onChange(app) }
-            }
+            }]
+            showIfMissed(app)
+        }
+    }
+
+    private func showIfMissed(_ app: NSRunningApplication) {
+        switch AppArrival.action(
+            hasDockIcon: app.activationPolicy == .regular,
+            isLaunched: app.isFinishedLaunching,
+            isKnown: isKnown(app)
+        ) {
+        case .ignore:
+            break
+        case .waitForLaunch:
+            observations[app]?.append(app.observe(\.isFinishedLaunching) { [weak self] app, _ in
+                DispatchQueue.main.async { self?.showIfMissed(app) }
+            })
+        case .show:
+            onChange(app)
         }
     }
 }
