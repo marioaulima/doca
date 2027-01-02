@@ -1301,21 +1301,22 @@ struct TileContainerView: View {
         folderWait = nil
         draggedAppFolderTargetTileID = nil
         guard let tileID else {
-            DraggedTilePanel.shared.scale(to: FolderJoin.draggedScale(nil), over: 0.2)
+            scaleCarriedIcon(for: nil)
             return
         }
-        DraggedTilePanel.shared.scale(to: FolderJoin.draggedScale(.waiting), over: Self.folderDwell)
+        scaleCarriedIcon(for: .waiting)
         // A pointer at rest sends no events, also when the row moves under it.
         let offer = DispatchWorkItem {
-            if isPointer(over: tileID) {
+            if let frame = tileFrames[tileID].map({ folderTargetFrame($0, isOffered: false) }),
+               screenFrame(of: frame)?.contains(NSEvent.mouseLocation) == true {
                 draggedAppFolderTargetTileID = tileID
-                DraggedTilePanel.shared.scale(to: FolderJoin.draggedScale(.ready), over: 0.25)
+                scaleCarriedIcon(for: .ready)
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                 if let draggedTile {
                     DraggedTilePanel.shared.setLabel(draggedTileLabel(for: draggedTile), edge: position)
                 }
             } else {
-                folderWait = nil
+                waitForFolder(with: nil)
             }
         }
         folderWait = (tileID, offer)
@@ -1324,8 +1325,28 @@ struct TileContainerView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + dwell, execute: offer)
     }
 
-    private func isPointer(over tileID: String) -> Bool {
-        tileFrames[tileID].flatMap(screenFrame(of:))?.contains(NSEvent.mouseLocation) == true
+    private func scaleCarriedIcon(for phase: FolderJoin.Phase?) {
+        let scale = FolderJoin.draggedScale(phase)
+        switch phase {
+        case nil:
+            DraggedTilePanel.shared.scale(to: scale, over: 0.2)
+        case .waiting:
+            // On its way along the row it crosses many icons, and must not
+            // pulse on each of them.
+            guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+            DraggedTilePanel.shared.scale(to: scale, over: Self.folderDwell, startsSlowly: true)
+        case .ready, .receiving:
+            let width = draggedTile.map { draggedIconSize(of: $0).width } ?? effectiveTileSize
+            DraggedTilePanel.shared.scale(to: scale * min(1, effectiveTileSize / max(width, 1)), over: 0.25)
+        }
+    }
+
+    /// The part of a tile that stands for a folder. Its ends stand for the
+    /// places beside it, until the folder is offered: then it takes more than a
+    /// small slip to lose it.
+    private func folderTargetFrame(_ frame: CGRect, isOffered: Bool) -> CGRect {
+        let inset = isOffered ? 0.04 : 0.18
+        return frame.insetBy(dx: frame.width * inset, dy: frame.height * inset)
     }
 
     /// Opens the place beside a tile the app may join. The tile itself has to
@@ -1406,7 +1427,7 @@ struct TileContainerView: View {
         }
 
         if let landingTileID, !joinedApps.isEmpty {
-            finishDrag(joining: landingTileID, with: joinedApps)
+            finishDrag(joining: landingTileID, with: joinedApps, carrying: tile)
         } else {
             finishDrag(landingOn: landingTileID)
         }
@@ -1478,52 +1499,62 @@ struct TileContainerView: View {
         }
     }
 
-    /// Flies the icon into its place in the folder.
-    private func finishDrag(joining tileID: String, with apps: [String]) {
+    /// Flies the icon into its place in the folder. One that has no place there
+    /// fades in the middle of it.
+    private func finishDrag(joining tileID: String, with apps: [String], carrying tile: Tile) {
         let activity = draggedTileID.map { TileStatusStore.shared.activity(layout.sourceID(for: $0)) }
         clearDragState()
         TileDragSession.shared.end()
 
         receivingFolder = (tileID, FolderJoin(phase: .receiving, apps: apps))
-        let place = apps.first.flatMap { placeInFolder(ofTileID: tileID, for: $0) }
+        let tileSize = effectiveTileSize
+        let index = placeInFolder(ofTileID: tileID, for: tile)
+        let iconExtent = folderMetrics(tileSize: tileSize).iconExtent(of: apps.first ?? "")
+        let fadedScale = 0.2 * tileSize / max(draggedIconSize(of: tile).width, 1)
+        let folderScale = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : FolderJoin.folderScale
         DraggedTilePanel.shared.land(
             at: {
                 landing(onTileID: tileID).map { folder in
-                    guard let place else { return .init(center: folder.center, scale: folder.scale * 0.2) }
+                    let grid = folderMetrics(tileSize: tileSize * folder.scale).grid
+                    guard let offset = index.flatMap(grid.offset) else {
+                        return .init(center: folder.center, scale: fadedScale * folder.scale)
+                    }
                     return .init(
                         center: CGPoint(
-                            x: folder.center.x + place.offset.width * folder.scale,
-                            y: folder.center.y - place.offset.height * folder.scale
+                            x: folder.center.x + offset.width * folderScale,
+                            y: folder.center.y - offset.height * folderScale
                         ),
-                        scale: folder.scale * place.scale
+                        scale: grid.iconExtent * folderScale / iconExtent
                     )
                 }
             },
-            fades: place == nil
+            fades: index == nil
         ) {
             if receivingFolder?.tileID == tileID { receivingFolder = nil }
             activity?.isDragged = false
         }
     }
 
-    /// Where a folder draws one of its apps, from the folder's middle, and how
-    /// large, while it is open for that app. Nil if it does not draw it.
-    private func placeInFolder(ofTileID tileID: String, for app: String) -> (offset: CGSize, scale: CGFloat)? {
-        guard case .appFolder(let folder) = store.tiles.first(where: { $0.id == tileID })?.content,
+    private func folderMetrics(tileSize: CGFloat) -> FolderTileMetrics {
+        FolderTileMetrics(
+            tileSize: tileSize,
+            iconPadding: layout.scaled(preferences.effectiveTileIconPadding),
+            clipShape: preferences.effectiveTileClipShape
+        )
+    }
+
+    /// The place of the app in the grid on the folder's tile. Nil if the folder
+    /// does not show it, or if what was carried is not the app's icon.
+    private func placeInFolder(ofTileID tileID: String, for tile: Tile) -> Int? {
+        guard case .app(let app) = tile.content, app.displayedWidget == nil,
+              case .appFolder(let folder) = store.tiles.first(where: { $0.id == tileID })?.content,
               folder.displayMode == .grid,
               !store.isInlineAppFolderExpanded(folderID: folder.identifier),
-              let index = folder.bundleIdentifiers.firstIndex(of: app) else {
+              let index = folder.bundleIdentifiers.firstIndex(of: app.bundleIdentifier),
+              index < FolderGrid.capacity else {
             return nil
         }
-        let iconSize = effectiveTileSize
-        let grid = FolderGrid(
-            size: iconSize - 2 * floor(iconSize * 3 / 32),
-            isCircular: preferences.effectiveTileClipShape == .circle
-        )
-        let scale = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : FolderJoin.folderScale
-        return grid.offset(of: index).map {
-            (CGSize(width: $0.width * scale, height: $0.height * scale), grid.side * scale / max(iconSize, 1))
-        }
+        return index
     }
 
     /// The session calls this when the drag has to stop without a drop.
@@ -1979,11 +2010,7 @@ struct TileContainerView: View {
                 continue
             }
 
-            // Once the folder is offered, it takes more than a small slip to
-            // lose it.
-            let inset = tile.id == draggedAppFolderTargetTileID ? 0.04 : 0.18
-            let targetFrame = frame.insetBy(dx: frame.width * inset, dy: frame.height * inset)
-            if targetFrame.contains(location) {
+            if folderTargetFrame(frame, isOffered: tile.id == draggedAppFolderTargetTileID).contains(location) {
                 return tile.id
             }
         }

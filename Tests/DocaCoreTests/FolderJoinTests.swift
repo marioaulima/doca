@@ -36,6 +36,10 @@ struct FolderJoinTests {
         #expect(grid.offset(of: 2) == CGSize(width: -21, height: 21))
         #expect(grid.offset(of: 3) == CGSize(width: 21, height: 21))
         #expect(grid.offset(of: 4) == nil)
-        #expect(FolderGrid(size: 100, isCircular: true).offset(of: 3) == CGSize(width: 18, height: 18))
+
+        let circles = FolderGrid(size: 100, isCircular: true)
+        #expect(circles.offset(of: 3) == CGSize(width: 18, height: 18))
+        #expect(circles.iconExtent == 30)
+        #expect(grid.iconExtent == grid.side)
     }
 }

@@ -50,6 +50,22 @@ struct AppTileView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// How large an app's icon comes out in a tile of this size. Follows
+    /// `baseIconView`.
+    static func iconExtent(
+        of bundleIdentifier: String,
+        in size: CGFloat,
+        clipShape: DockClipShape,
+        transparencyCompensationInset inset: CGFloat
+    ) -> CGFloat {
+        let preferences = DockyPreferences.shared
+        if preferences.effectiveAppIconOverrideURL(forBundleIdentifier: bundleIdentifier) != nil {
+            let padding = preferences.appIconOverridePadding(forBundleIdentifier: bundleIdentifier)
+            return padding > 0 ? size * (1 - 2 * padding) : size - 2 * inset
+        }
+        return clipShape == .circle ? size - 2 * (inset + 2) : size
+    }
+
     @ViewBuilder
     private func iconView(in size: CGSize) -> some View {
         if shouldApplyCircleClip {

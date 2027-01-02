@@ -86,7 +86,7 @@ final class TileMotionState {
                 id: $0.id,
                 isGap: $0.isDropGap,
                 isCollapsed: collapsed.contains($0.id),
-                app: $0.bundleIdentifier
+                app: $0.placeHolder
             )
         }
         if items != self.items {
@@ -146,12 +146,13 @@ extension Tile {
         Tile(id: (isGhost ? ghostPrefix : dropGapPrefix) + place, content: content)
     }
 
-    /// The app that gives this tile its place. A folder made by dropping one app
-    /// on another takes the place of the second one, its first app.
-    fileprivate var bundleIdentifier: String? {
+    /// What lets a new tile take the place of this one: the same app at the same
+    /// width. A folder made by dropping one app on another takes the place of
+    /// the second one, its first app.
+    fileprivate var placeHolder: String? {
         switch content {
-        case .app(let app): app.bundleIdentifier
-        case .appFolder(let folder): folder.bundleIdentifiers.first
+        case .app(let app): "\(app.bundleIdentifier)#\((app.displayedWidget?.span ?? .one).rawValue)"
+        case .appFolder(let folder): folder.bundleIdentifiers.first.map { "\($0)#\(TileSpan.one.rawValue)" }
         default: nil
         }
     }

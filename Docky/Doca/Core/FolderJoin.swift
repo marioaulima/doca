@@ -53,6 +53,8 @@ nonisolated struct FolderGrid: Equatable, Sendable {
     /// The extent of one app.
     let side: CGFloat
     let gap: CGFloat
+    /// How much of that extent the icon fills.
+    let iconExtent: CGFloat
 
     /// - Parameters:
     ///   - size: The extent of the folder.
@@ -61,6 +63,7 @@ nonisolated struct FolderGrid: Equatable, Sendable {
     init(size: CGFloat, isCircular: Bool) {
         side = size * 0.36
         gap = isCircular ? 0 : size * 0.06
+        iconExtent = side - (isCircular ? 2 * floor(side * 3 / 32) : 0)
     }
 
     /// From the middle of the folder to the middle of an app, y pointing down.

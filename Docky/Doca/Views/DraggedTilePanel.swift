@@ -98,10 +98,10 @@ final class DraggedTilePanel {
     }
 
     /// Shrinks the icon toward the pointer, or lets it grow back.
-    func scale(to target: CGFloat, over duration: TimeInterval) {
+    func scale(to target: CGFloat, over duration: TimeInterval, startsSlowly: Bool = false) {
         scaling?.invalidate()
         let start = pose.scale
-        scaling = Self.run(for: duration) { [weak self] progress in
+        scaling = Self.run(for: duration, startsSlowly: startsSlowly) { [weak self] progress in
             self?.pose.scale = start + (target - start) * progress
         }
     }
@@ -193,6 +193,7 @@ final class DraggedTilePanel {
 
     private static func run(
         for duration: TimeInterval,
+        startsSlowly: Bool = false,
         step: @escaping (CGFloat) -> Void,
         completion: (() -> Void)? = nil
     ) -> Timer {
@@ -201,7 +202,7 @@ final class DraggedTilePanel {
         let timer = Timer(timeInterval: 1 / 120, repeats: true) { timer in
             MainActor.assumeIsolated {
                 let linear = duration > 0 ? min(1, (CACurrentMediaTime() - start) / duration) : 1
-                step(1 - pow(1 - linear, 3))
+                step(startsSlowly ? pow(linear, 3) : 1 - pow(1 - linear, 3))
                 guard linear >= 1 else { return }
                 timer.invalidate()
                 completion?()

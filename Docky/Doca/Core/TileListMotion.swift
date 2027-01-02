@@ -21,7 +21,8 @@ nonisolated struct TileListMotion: Sendable {
         let isGap: Bool
         /// In the list, but taking no room: the tile being dragged.
         let isCollapsed: Bool
-        /// The app it shows. An app has one tile while it only runs and another
+        /// The app it shows, and how wide. Two tiles with the same value may take
+        /// each other's place: an app has one tile while it only runs and another
         /// one while it is kept in the dock.
         var app: String?
     }
@@ -158,7 +159,10 @@ nonisolated struct TileListMotion: Sendable {
         let leaving = entries.filter { $0.to == 1 && $0.item.app != nil && !kept.contains($0.item.id) }
         var result: [String: String] = [:]
         for item in items where old[item.id] == nil {
-            result[item.id] = leaving.first { $0.item.app == item.app }?.item.id
+            let same = leaving.filter { $0.item.app == item.app }
+            // The place held open for the app is where it lands. Another tile of
+            // it, such as the one beside its folder, just goes.
+            result[item.id] = (same.first(where: \.item.isGap) ?? same.first)?.item.id
         }
         return result
     }

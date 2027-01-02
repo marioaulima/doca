@@ -253,4 +253,19 @@ struct TileListMotionTests {
         #expect(motion.presence(of: "gap:1", at: 0) == 1)
         #expect(motion.presence(of: "gap:1", at: Self.half) == 0.5)
     }
+
+    /// An open app dragged out of its folder. Its tile beside the folder goes,
+    /// and the one it gets opens in the place held for it.
+    @Test func anAppDraggedOutOfItsFolderLandsInItsGap() {
+        func app(_ id: String, isGap: Bool = false) -> TileListMotion.Item {
+            TileListMotion.Item(id: id, isGap: isGap, isCollapsed: false, app: "x")
+        }
+        var motion = Self.started(
+            Self.items("folder") + [app("folder-running:x")] + Self.items("a") + [app("gap:1", isGap: true)] + Self.items("b")
+        )
+        motion.update(to: Self.items("folder", "a") + [app("pinned:x")] + Self.items("b"), at: 0, animated: true)
+        #expect(motion.presence(of: "pinned:x", at: 0) == 1)
+        #expect(motion.order == ["folder", "folder-running:x", "a", "pinned:x", "b"])
+        #expect(motion.presence(of: "folder-running:x", at: Self.half) == 0.5)
+    }
 }

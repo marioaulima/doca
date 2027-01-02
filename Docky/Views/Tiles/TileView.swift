@@ -550,7 +550,7 @@ struct TileView: View {
             // Icon-only padding: shrinks the rendered icon without
             // touching the tile's layout box. Sized per theme/user.
             .padding(appliedTileIconPadding)
-            .scaleEffect((isHovering ? preferences.effectiveTileHoverScale : 1) * folderJoinScale)
+            .scaleEffect(folderJoin == nil && isHovering ? preferences.effectiveTileHoverScale : folderJoinScale)
             .animation(
                 FolderJoin.animation(to: folderJoin?.phase, reduceMotion: reduceMotion),
                 value: folderJoin?.phase
@@ -788,10 +788,12 @@ struct TileView: View {
                 .modifier(FolderForming(
                     app: app,
                     join: folderJoin,
-                    iconSize: effectiveTileSize,
-                    folderSize: effectiveTileSize - tileChromeInset * 2,
-                    cornerRadius: folderCornerRadius,
-                    isCircular: preferences.effectiveTileClipShape == .circle
+                    metrics: FolderTileMetrics(
+                        tileSize: effectiveTileSize,
+                        iconPadding: appliedTileIconPadding,
+                        clipShape: preferences.effectiveTileClipShape
+                    ),
+                    cornerRadius: folderCornerRadius
                 ))
                 .padding(contentPaddingEdges, contentPadding)
         case .minimizedWindow, .spacer, .flexibleSpacer, .divider:
