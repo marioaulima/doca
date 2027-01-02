@@ -97,6 +97,15 @@ struct TileDropSlotTests {
         #expect(Self.landing(position, in: opened) == slot)
     }
 
+    /// The pointer can skip several places between two events, and then stop on
+    /// a tile. That one must not move away.
+    @Test(arguments: [
+        (0, 2), (2, 2), (3, 3), (5, 3), (nil, 3),
+    ] as [(Int?, Int)])
+    func theGapCatchesUpWithoutMovingTheTileUnderThePointer(gap: Int?, expected: Int) {
+        #expect(TileDropSlot.index(beside: 2, from: gap) == expected)
+    }
+
     @Test func aTileWithoutAFrameIsSkipped() {
         var row = Self.row
         row.pinned[0] = nil

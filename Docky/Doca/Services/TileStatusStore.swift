@@ -25,6 +25,8 @@ final class TileActivity {
     fileprivate(set) var showsWindowPreview = false
     fileprivate(set) var showsExpandedWidget = false
     fileprivate(set) var isSpringLoaded = false
+    /// Set by the drag, from the first move until the icon has landed.
+    var isDragged = false
 }
 
 /// Splits app-wide state into one small object per app and per tile.
