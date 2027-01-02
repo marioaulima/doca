@@ -20,7 +20,7 @@ final class MenuClickService {
         }
 
         if action.requiresFrontmost {
-            WorkspaceService.shared.activateOrOpen(bundleIdentifier: targetApp, leavesSpaceWhenFrontmost: false)
+            await WorkspaceService.shared.bringForward(bundleIdentifier: targetApp)
             try? await Task.sleep(for: .milliseconds(250))
         }
 

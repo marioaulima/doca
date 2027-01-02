@@ -106,7 +106,7 @@ final class WorkspaceService: ObservableObject {
         minimizedWindowPreviews[window.windowIdentifier]
     }
 
-    func activateOrOpen(bundleIdentifier: String, leavesSpaceWhenFrontmost: Bool = true) {
+    func activateOrOpen(bundleIdentifier: String) {
         guard let runningApp = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first else {
             // Not running: launch it.
             if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) {
@@ -145,7 +145,7 @@ final class WorkspaceService: ObservableObject {
             }
         case .activate:
             // Activating the app that is already in front doesn't change Spaces.
-            if isFrontmost, leavesSpaceWhenFrontmost, let windowElsewhere,
+            if isFrontmost, let windowElsewhere,
                WindowRegistry.shared.bringForwardViaSLPS(pid: runningApp.processIdentifier, cgWindowID: windowElsewhere) {
                 return
             }
@@ -304,6 +304,24 @@ final class WorkspaceService: ObservableObject {
     @discardableResult
     func focus(window: AppWindow) -> Bool {
         WindowRegistry.shared.focus(window)
+    }
+
+    /// Puts an app in front so that its menu can be used. A click on its icon
+    /// would also open, restore, hide or switch its windows.
+    func bringForward(bundleIdentifier: String) async {
+        func runningApp() -> NSRunningApplication? {
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first
+        }
+        guard runningApp() == nil else {
+            focusApplication(bundleIdentifier: bundleIdentifier)
+            return
+        }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else { return }
+        openApplication(at: url)
+        // It has no menu before that.
+        for _ in 0..<100 where runningApp()?.isFinishedLaunching != true {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     func focusApplication(bundleIdentifier: String) {
