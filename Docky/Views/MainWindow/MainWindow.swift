@@ -70,7 +70,7 @@ final class MainWindowContainerView: NSView {
         super.mouseEntered(with: event)
         (window as? MainWindow)?.pointerDidMove()
         forwardMagnificationPointer(atWindowPoint: event.locationInWindow)
-        updateHoveredTile()
+        updateHoveredTile(for: event)
         startPointerPolling()
     }
 
@@ -78,7 +78,7 @@ final class MainWindowContainerView: NSView {
         super.mouseMoved(with: event)
         (window as? MainWindow)?.pointerDidMove()
         forwardMagnificationPointer(atWindowPoint: event.locationInWindow)
-        updateHoveredTile()
+        updateHoveredTile(for: event)
         startPointerPolling()
     }
 
@@ -149,10 +149,18 @@ final class MainWindowContainerView: NSView {
     /// Tells the tiles which one is under the pointer. Every part of the dock
     /// that notices the pointer asks here, and for where it is now: an event
     /// can be older than what the poll has already seen.
-    private func updateHoveredTile() {
-        // A tile stays hovered while it is pressed or dragged.
-        guard let window, NSEvent.pressedMouseButtons & 1 == 0 else { return }
-        let location = NSEvent.mouseLocation
+    ///
+    /// - Parameter event: The move or the press that was noticed, if any. It
+    ///   can have waited until the button was down. Then it is what tells
+    ///   which tile is pressed.
+    func updateHoveredTile(for event: NSEvent? = nil) {
+        guard let window else { return }
+        var location = NSEvent.mouseLocation
+        if NSEvent.pressedMouseButtons & 1 != 0 {
+            // A tile stays hovered while it is pressed or dragged.
+            guard let event else { return }
+            location = window.convertPoint(toScreen: event.locationInWindow)
+        }
         let pointInWindow = window.convertPoint(fromScreen: location)
         guard isMousePoint(convert(pointInWindow, from: nil), in: bounds),
               let tile = layout.tileRow.tile(at: dockPoint(fromWindowPoint: pointInWindow)) else {
@@ -1614,6 +1622,8 @@ final class MainWindow: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        // A press can come without a move that led to it.
+        if event.type == .leftMouseDown { container?.updateHoveredTile(for: event) }
         if let event = movedOntoTiles(event) {
             // From the start, so the event monitors of the tiles see it too.
             NSApp.sendEvent(event)

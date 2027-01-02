@@ -81,6 +81,44 @@ struct DockPlacementTests {
         }
     }
 
+    // MARK: Windows beside the dock
+
+    /// A preview of three windows over the first icon of a short dock. It
+    /// starts 74 pt from the edge and reaches 296 pt past the end of the dock.
+    @Test(arguments: DockEdge.allCases)
+    func theWayToAPreviewGoesPastTheEndOfTheDock(edge: DockEdge) {
+        let display = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        /// A rect this deep from the dock's edge.
+        func rect(along: ClosedRange<CGFloat>, depth: ClosedRange<CGFloat>) -> CGRect {
+            let (length, size) = (along.upperBound - along.lowerBound, depth.upperBound - depth.lowerBound)
+            return switch edge {
+            case .bottom: CGRect(x: along.lowerBound, y: depth.lowerBound, width: length, height: size)
+            case .top: CGRect(x: along.lowerBound, y: display.maxY - depth.upperBound, width: length, height: size)
+            case .left: CGRect(x: depth.lowerBound, y: along.lowerBound, width: size, height: length)
+            case .right: CGRect(x: display.maxX - depth.upperBound, y: along.lowerBound, width: size, height: length)
+            }
+        }
+        func point(along: CGFloat, depth: CGFloat) -> CGPoint {
+            let point = rect(along: along...along, depth: depth...depth)
+            return CGPoint(x: point.minX, y: point.minY)
+        }
+        let dock = rect(along: 400...700, depth: 0...97)
+        let preview = rect(along: 104...768, depth: 74...274)
+        let way = DockPlacement.way(to: preview, pastDock: dock, edge: edge)
+
+        #expect(way.contains(preview))
+        // Straight from the icon's center to the center of the outer card.
+        for step in stride(from: CGFloat(0), through: 1, by: 0.05) {
+            #expect(way.contains(point(along: 436 - 222 * step, depth: 38 + 136 * step)))
+        }
+        // From the very edge of the display.
+        #expect(way.contains(point(along: 300, depth: 0.5)))
+        // Beside the preview, and on its other side, nothing leads to it.
+        #expect(!way.contains(point(along: 90, depth: 30)))
+        #expect(!way.contains(point(along: 800, depth: 30)))
+        #expect(!way.contains(point(along: 300, depth: 280)))
+    }
+
     // MARK: Usable frame
 
     @Test func usableFrameKeepsTheVisibleTop() {

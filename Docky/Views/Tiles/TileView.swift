@@ -594,10 +594,10 @@ struct TileView: View {
                 let tile = proxy.frame(in: .global)
                 return proxy.bounds(of: .scrollView)?.offsetBy(dx: tile.minX, dy: tile.minY)
             } action: { viewport in
-                layout.scrollViewports[tile.id] = viewport
+                // The copy that follows the pointer is in no scroll view.
+                if !isDragging { layout.scrollViewports[tile.id] = viewport }
             }
             .onChange(of: isHovering) { isHovering in
-                TilePressService.shared.registerHover(tileID: sourceID, isHovering: isHovering)
                 updateWidgetExpansionPresentation(isHovering: isHovering, sourceFrame: globalTileFrame)
             }
             .onDisappear {
@@ -1231,6 +1231,8 @@ struct TileView: View {
     private func updateHoverState(isHovering: Bool) {
         guard isHovering != self.isHovering else { return }
         self.isHovering = isHovering
+        // Right away, because a press can be the very next event.
+        TilePressService.shared.registerHover(tileID: sourceID, isHovering: isHovering)
         updateWindowPreviewPresentation(isHovering: isHovering)
         updateTooltipPresentation()
     }
