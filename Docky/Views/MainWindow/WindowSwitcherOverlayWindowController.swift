@@ -123,10 +123,15 @@ final class WindowSwitcherOverlayWindowController: NSWindowController {
     }
 
     /// Doca stays the active app after its overlay is gone, and typing would go
-    /// nowhere.
+    /// nowhere. The menu of a card can hide or quit the app that was in front,
+    /// so the one with the next window takes over then.
     private func returnToPreviousApp() {
-        guard let previousApp, !previousApp.isTerminated, !previousApp.isHidden else { return }
-        previousApp.activateTransferringFrontmost()
+        guard let previousApp else { return }
+        KeyboardReturn.app(previous: previousApp) {
+            WindowRegistry.shared.visible.compactMap { NSRunningApplication(processIdentifier: $0.processIdentifier) }
+        } canTakeKeyboard: {
+            !$0.isTerminated && !$0.isHidden
+        }?.activateTransferringFrontmost()
     }
 
     private func prepareOverlayWindow() {
