@@ -21,6 +21,9 @@ nonisolated struct TileListMotion: Sendable {
         let isGap: Bool
         /// In the list, but taking no room: the tile being dragged.
         let isCollapsed: Bool
+        /// The app it shows. An app has one tile while it only runs and another
+        /// one while it is kept in the dock.
+        var app: String?
     }
 
     private struct Entry: Sendable {
@@ -87,15 +90,20 @@ nonisolated struct TileListMotion: Sendable {
         let kept = Set(items.map(\.id))
         var anchor: String?
         for entry in entries {
-            defer { anchor = entry.item.id }
+            let previous = anchor
+            anchor = entry.item.id
             guard !kept.contains(entry.item.id) else { continue }
             var leaving = entry
             if !entry.isLeaving {
                 changed = true
                 leaving = Entry(item: entry.item, isLeaving: true, from: entry.presence(at: time), to: 0, start: time)
             }
-            let index = anchor.flatMap { id in next.firstIndex { $0.item.id == id } }.map { $0 + 1 } ?? 0
+            let index = previous.flatMap { id in next.firstIndex { $0.item.id == id } }.map { $0 + 1 } ?? 0
             next.insert(leaving, at: index)
+            // What followed a gap now follows the tile that takes its place.
+            if entry.item.isGap, let heir = next.dropFirst(index + 1).first, old[heir.item.id]?.to != 1 {
+                anchor = heir.item.id
+            }
         }
 
         entries = next
@@ -121,8 +129,9 @@ nonisolated struct TileListMotion: Sendable {
     }
 
     /// A tile that is lifted leaves its room to the gap, and a tile that is
-    /// dropped takes the gap's. So does a gap that only changes its name. All of
-    /// them happen in place, so nothing should move.
+    /// dropped takes the gap's. So does a gap that only changes its name, and an
+    /// app that is kept in the dock or no longer kept. All of them happen in
+    /// place, so nothing should move.
     private mutating func handOverRoom(at time: TimeInterval, old: [String: Entry]) {
         func target(_ entry: Entry) -> CGFloat { old[entry.item.id]?.to ?? 0 }
         let givers = entries.indices.filter { entries[$0].to == 0 && target(entries[$0]) == 1 }
@@ -130,7 +139,7 @@ nonisolated struct TileListMotion: Sendable {
             guard let receiver = entries.indices.first(where: { index in
                 entries[index].to == 1
                     && target(entries[index]) == 0
-                    && (entries[index].item.isGap || entries[giver].item.isGap)
+                    && canHandOver(entries[giver].item, to: entries[index].item)
                     && isSamePlace(giver, index, at: time)
             }) else { continue }
             entries[receiver].from = min(1, entries[receiver].from + entries[giver].from)
@@ -138,10 +147,13 @@ nonisolated struct TileListMotion: Sendable {
         }
     }
 
-    /// Whether only tiles without any room are between the two.
+    private func canHandOver(_ giver: Item, to receiver: Item) -> Bool {
+        giver.isGap || receiver.isGap || (giver.app != nil && giver.app == receiver.app)
+    }
+
+    /// Whether only tiles without any room are between the two. One may be
+    /// about to open there, such as the divider before the first running app.
     private func isSamePlace(_ first: Int, _ second: Int, at time: TimeInterval) -> Bool {
-        entries[(min(first, second) + 1)..<max(first, second)].allSatisfy {
-            $0.to == 0 && $0.presence(at: time) <= 0
-        }
+        entries[(min(first, second) + 1)..<max(first, second)].allSatisfy { $0.presence(at: time) <= 0 }
     }
 }

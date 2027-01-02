@@ -71,14 +71,31 @@ final class TileMotionState {
     /// The tiles to draw for `target`, with the ones that are still leaving.
     /// Called while the canvas builds its views. Asking again for the same
     /// list changes nothing.
-    func tiles(for target: [Tile], collapsed: Set<String>) -> [Tile] {
+    /// - Parameter onReplace: Gets the old and the new ID of an app's tile when
+    ///   the app gets another one.
+    func tiles(
+        for target: [Tile],
+        collapsed: Set<String>,
+        onReplace: (String, String) -> Void
+    ) -> [Tile] {
         _ = departures
         for tile in target { tiles[tile.id] = tile }
 
         let items = target.map {
-            TileListMotion.Item(id: $0.id, isGap: $0.isDropGap, isCollapsed: collapsed.contains($0.id))
+            TileListMotion.Item(
+                id: $0.id,
+                isGap: $0.isDropGap,
+                isCollapsed: collapsed.contains($0.id),
+                app: $0.bundleIdentifier
+            )
         }
         if items != self.items {
+            let oldIDs = Set(self.items.map(\.id)), newIDs = Set(items.map(\.id))
+            let departing = self.items.filter { $0.app != nil && !newIDs.contains($0.id) }
+            for item in items where !oldIDs.contains(item.id) {
+                guard let old = departing.first(where: { $0.app == item.app }) else { continue }
+                onReplace(old.id, item.id)
+            }
             self.items = items
             revision += 1
             let now = CACurrentMediaTime()
@@ -127,6 +144,11 @@ extension Tile {
     ///   is still under the pointer.
     static func dropGap(at place: String, content: TileContent, isGhost: Bool) -> Tile {
         Tile(id: (isGhost ? ghostPrefix : dropGapPrefix) + place, content: content)
+    }
+
+    fileprivate var bundleIdentifier: String? {
+        guard case .app(let app) = content else { return nil }
+        return app.bundleIdentifier
     }
 
     var isDropGap: Bool { id.hasPrefix(Self.dropGapPrefix) }

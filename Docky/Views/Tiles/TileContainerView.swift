@@ -123,7 +123,9 @@ struct TileContainerView: View {
     private func tileCanvas(in proxy: GeometryProxy) -> some View {
         let target = displayTiles
         let collapsed = collapsedTileIDs
-        let tiles = layout.tileMotion.tiles(for: target, collapsed: collapsed)
+        let tiles = layout.tileMotion.tiles(for: target, collapsed: collapsed) { old, new in
+            magnificationState.copySize(of: old, to: new)
+        }
         let components = Self.layoutComponents(for: tiles)
         if draggedTileID == nil {
             scrollDecision.layout = scrollableSectionLayout(
