@@ -348,7 +348,9 @@ final class WindowRegistry: ObservableObject {
         return runningApp != nil
     }
 
-    private func bringForwardViaSLPS(pid: pid_t, cgWindowID: CGWindowID) -> Bool {
+    /// Brings one window forward without asking its app, so also one on another
+    /// Space, which Accessibility doesn't list.
+    func bringForwardViaSLPS(pid: pid_t, cgWindowID: CGWindowID) -> Bool {
         var psn = ProcessSerialNumber()
         guard GetProcessForPID(pid, &psn) == noErr else { return false }
 

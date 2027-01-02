@@ -45,6 +45,18 @@ import Testing
         #expect(action(isFrontmost: true, visible: 1, minimized: 1) == .frontmostBehavior)
     }
 
+    /// The click then goes to the window that was found, since activating the
+    /// app in front doesn't go anywhere.
+    @Test func otherSpacesAreSearchedForTheAppInFront() {
+        var searched = false
+        let action = AppClick.action(isStarting: false, isFrontmost: true, windows: .init(visible: 0, minimized: 0)) {
+            searched = true
+            return true
+        }
+        #expect(action == .activate)
+        #expect(searched)
+    }
+
     @Test func otherSpacesAreNotSearchedWithAWindowInSight() {
         _ = AppClick.action(isStarting: false, isFrontmost: false, windows: .init(visible: 1, minimized: 0)) {
             Issue.record("searched other Spaces")
@@ -53,7 +65,10 @@ import Testing
     }
 
     @Test func withoutAccessibilityTheAppIsOnlyActivated() {
-        let action = AppClick.action(isStarting: false, isFrontmost: true, windows: nil) { true }
+        let action = AppClick.action(isStarting: false, isFrontmost: true, windows: nil) {
+            Issue.record("searched other Spaces")
+            return true
+        }
         #expect(action == .activate)
     }
 }
