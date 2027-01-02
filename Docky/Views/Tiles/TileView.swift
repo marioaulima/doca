@@ -386,9 +386,10 @@ struct TileView: View {
 
     /// Combined darken trigger: pressed (mouse-down before release,
     /// tracked by `TilePressService`'s NSEvent monitor) or active
-    /// drop-target. Drives the `.brightness` darken below.
+    /// drop-target. Drives the `.brightness` darken below. The copy that
+    /// follows the pointer in a drag is not pressed.
     private var pressDarkenSignal: Bool {
-        participatesInPressDarken && (activity.isPressed || isDocumentDropTarget)
+        participatesInPressDarken && ((activity.isPressed && !isDragging) || isDocumentDropTarget)
     }
 
     private var showsAppFolderDropBackdrop: Bool {
