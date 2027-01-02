@@ -235,4 +235,22 @@ struct TileListMotionTests {
         #expect(motion.presence(of: "gap:2", at: 0) == 1)
         #expect(abs(Self.length(motion, at: 0.1) - 3) < 0.0001)
     }
+
+    /// An app dropped on another one makes a folder. It takes the other one's
+    /// place, and the place held open beside it closes.
+    @Test(arguments: [true, false])
+    func aNewFolderTakesThePlaceOfTheAppItWasMadeFrom(isGapBefore: Bool) {
+        func app(_ id: String) -> TileListMotion.Item {
+            TileListMotion.Item(id: id, isGap: false, isCollapsed: false, app: "app")
+        }
+        let gap = Self.items("gap:1"), target = [app("pinned:target")]
+        var motion = Self.started(
+            Self.items("a") + (isGapBefore ? gap + target : target + gap) + Self.items("b") + [Self.collapsed("x")]
+        )
+        motion.update(to: Self.items("a") + [app("folder")] + Self.items("b"), at: 0, animated: true)
+        #expect(motion.presence(of: "folder", at: 0) == 1)
+        #expect(motion.order == (isGapBefore ? ["a", "gap:1", "folder", "b"] : ["a", "folder", "gap:1", "b"]))
+        #expect(motion.presence(of: "gap:1", at: 0) == 1)
+        #expect(motion.presence(of: "gap:1", at: Self.half) == 0.5)
+    }
 }

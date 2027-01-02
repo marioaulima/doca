@@ -12,6 +12,10 @@ struct AppFolderTileView: View {
     let tile: AppFolderTile
     let cornerRadius: CGFloat
     let suppressesGroupedOpenedBackdrop: Bool
+    /// Set while a dragged app is held over the folder or flies into it.
+    let join: FolderJoin?
+    /// An app whose place is kept empty, because its icon is drawn elsewhere.
+    let hiddenApp: String?
     private let dockSettings = DockSettingsService.shared
     @Environment(\.dockLayout) private var layout
     @Bindable private var preferences = DockyPreferences.shared
@@ -21,11 +25,15 @@ struct AppFolderTileView: View {
     init(
         tile: AppFolderTile,
         cornerRadius: CGFloat,
-        suppressesGroupedOpenedBackdrop: Bool = false
+        suppressesGroupedOpenedBackdrop: Bool = false,
+        join: FolderJoin? = nil,
+        hiddenApp: String? = nil
     ) {
         self.tile = tile
         self.cornerRadius = cornerRadius
         self.suppressesGroupedOpenedBackdrop = suppressesGroupedOpenedBackdrop
+        self.join = join
+        self.hiddenApp = hiddenApp
         self._preferences = Bindable(wrappedValue: DockyPreferences.shared)
         self._store = ObservedObject(wrappedValue: TileStore.shared)
     }
@@ -172,9 +180,14 @@ struct AppFolderTileView: View {
     }
 
     private func iconGrid(in size: CGSize) -> some View {
-        let displayedApps = Array(tile.apps.prefix(4))
-        let side = min(size.width, size.height) * 0.36
-        let gap = min(size.width, size.height) * (preferences.effectiveTileClipShape == .circle ? 0 : 0.06)
+        let apps = tile.bundleIdentifiers
+        let displayedApps = Array((join?.shown(after: apps) ?? apps).prefix(FolderGrid.capacity))
+        let grid = FolderGrid(
+            size: min(size.width, size.height),
+            isCircular: preferences.effectiveTileClipShape == .circle
+        )
+        let side = grid.side
+        let gap = grid.gap
 
         return ZStack {
             Color.clear
@@ -195,10 +208,13 @@ struct AppFolderTileView: View {
                             let index = row * 2 + column
                             Group {
                                 if index < displayedApps.count {
-                                    gridIcon(
-                                        forBundleIdentifier: displayedApps[index].bundleIdentifier,
-                                        side: side
-                                    )
+                                    let app = displayedApps[index]
+                                    let opacity = app == hiddenApp ? 0 : join?.isAnnounced(app) == true ? 0.4 : 1
+                                    gridIcon(forBundleIdentifier: app, side: side)
+                                        .opacity(opacity)
+                                        // The icon that lands here is opaque already.
+                                        .animation(nil, value: opacity)
+                                        .transition(.scale(scale: 0.5).combined(with: .opacity))
                                 } else {
                                     if preferences.effectiveTileClipShape == .circle {
                                         let inset = preferences.effectiveTileClipShape == .circle ? floor(side * 3 / 32) : 0

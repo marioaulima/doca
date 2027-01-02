@@ -18,7 +18,8 @@ struct TileView: View {
     let tile: Tile
     let isDragging: Bool
     let isDocumentDropTarget: Bool
-    let isAppFolderDropTarget: Bool
+    /// Set while a dragged app is held over this tile or flies into it.
+    let folderJoin: FolderJoin?
     let isTrashDropTarget: Bool
     /// Caller-supplied icon extent, set when magnification is active so
     /// proportional metrics (corner radius, content padding) scale with
@@ -27,6 +28,7 @@ struct TileView: View {
     let renderedTileSize: CGFloat?
     private let dockSettings = DockSettingsService.shared
     @Environment(\.dockLayout) private var layout
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable private var preferences = DockyPreferences.shared
     private let status = TileStatusStore.shared
     // Not an @ObservedObject: media state is read only inside context-menu
@@ -57,14 +59,14 @@ struct TileView: View {
         tile: Tile,
         isDragging: Bool = false,
         isDocumentDropTarget: Bool = false,
-        isAppFolderDropTarget: Bool = false,
+        folderJoin: FolderJoin? = nil,
         isTrashDropTarget: Bool = false,
         renderedTileSize: CGFloat? = nil
     ) {
         self.tile = tile
         self.isDragging = isDragging
         self.isDocumentDropTarget = isDocumentDropTarget
-        self.isAppFolderDropTarget = isAppFolderDropTarget
+        self.folderJoin = folderJoin
         self.isTrashDropTarget = isTrashDropTarget
         self.renderedTileSize = renderedTileSize
         self._preferences = Bindable(wrappedValue: DockyPreferences.shared)
@@ -366,11 +368,6 @@ struct TileView: View {
         }
     }
 
-    private var isAppContent: Bool {
-        if case .app = tile.content { return true }
-        return false
-    }
-
     /// Content types that participate in the press/drop-target darken.
     /// Apps, folders (both kinds), and trash are launchable/drop targets
     /// where the darken communicates "this is the thing you're acting
@@ -393,8 +390,9 @@ struct TileView: View {
             && ((activity.isPressed && !isDragging) || isContextMenuPresented || isDocumentDropTarget)
     }
 
-    private var showsAppFolderDropBackdrop: Bool {
-        isAppContent && isAppFolderDropTarget
+    private var folderJoinScale: CGFloat {
+        guard let folderJoin, folderJoin.phase != .waiting, !reduceMotion else { return 1 }
+        return FolderJoin.folderScale
     }
 
     private var tileBodyOpacity: Double {
@@ -552,7 +550,11 @@ struct TileView: View {
             // Icon-only padding: shrinks the rendered icon without
             // touching the tile's layout box. Sized per theme/user.
             .padding(appliedTileIconPadding)
-            .scaleEffect(isHovering ? preferences.effectiveTileHoverScale : 1)
+            .scaleEffect((isHovering ? preferences.effectiveTileHoverScale : 1) * folderJoinScale)
+            .animation(
+                FolderJoin.animation(to: folderJoin?.phase, reduceMotion: reduceMotion),
+                value: folderJoin?.phase
+            )
             .shadow(color: iconShadowColor, radius: iconShadowRadius)
             .opacity(tileBodyOpacity * (isHovering ? preferences.effectiveTileHoverOpacity : 1))
             .brightness(pressDarkenAmount)
@@ -781,11 +783,20 @@ struct TileView: View {
             displayedContent
                 .padding(contentPaddingEdges, contentPadding)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .app, .minimizedWindow, .spacer, .flexibleSpacer, .divider:
+        case .app(let app):
             displayedContent
-                .background(appFolderDropTargetBackdrop)
+                .modifier(FolderForming(
+                    app: app,
+                    join: folderJoin,
+                    iconSize: effectiveTileSize,
+                    folderSize: effectiveTileSize - tileChromeInset * 2,
+                    cornerRadius: folderCornerRadius,
+                    isCircular: preferences.effectiveTileClipShape == .circle
+                ))
                 .padding(contentPaddingEdges, contentPadding)
-                .animation(.bouncy(duration: 0.4, extraBounce: 0.05), value: showsAppFolderDropBackdrop)
+        case .minimizedWindow, .spacer, .flexibleSpacer, .divider:
+            displayedContent
+                .padding(contentPaddingEdges, contentPadding)
         }
     }
 
@@ -1049,28 +1060,12 @@ struct TileView: View {
         )
     }
 
-    /// Corner radius used when painting the app-folder-drop intent backdrop
-    /// behind a plain `.app` tile. Mirrors `AppFolderTileView.iconGrid`'s
-    /// container so the in-progress folder visually matches a finished one.
-    private var appFolderDropTargetCornerRadius: CGFloat {
-        let maximumCornerRadius = max(0, effectiveTileSize / 2)
-        return preferences.effectiveTileClipShape.resolvedCornerRadius(
+    /// The corner radius of the folder an app's tile turns into.
+    private var folderCornerRadius: CGFloat {
+        preferences.effectiveTileClipShape.resolvedCornerRadius(
             base: effectiveTileSize * 0.225,
-            maximum: maximumCornerRadius
+            maximum: max(0, effectiveTileSize / 2 - tileChromeInset)
         )
-    }
-
-    @ViewBuilder
-    private var appFolderDropTargetBackdrop: some View {
-        if isAppFolderDropTarget && isAppContent {
-            RoundedRectangle(
-                cornerRadius: appFolderDropTargetCornerRadius,
-                style: .continuous
-            )
-            .fill(Color.black.opacity(0.18))
-            .allowsHitTesting(false)
-            .transition(.scale)
-        }
     }
 
     private var position: ResolvedDockWindowPosition {
@@ -1146,7 +1141,8 @@ struct TileView: View {
             AppFolderTileView(
                 tile: folder,
                 cornerRadius: nonAppTileCornerRadius,
-                suppressesGroupedOpenedBackdrop: isDragging
+                suppressesGroupedOpenedBackdrop: isDragging,
+                join: folderJoin
             )
         case .launchpad(let launchpad):
             AppTileView(

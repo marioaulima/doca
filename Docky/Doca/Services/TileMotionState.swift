@@ -146,9 +146,14 @@ extension Tile {
         Tile(id: (isGhost ? ghostPrefix : dropGapPrefix) + place, content: content)
     }
 
+    /// The app that gives this tile its place. A folder made by dropping one app
+    /// on another takes the place of the second one, its first app.
     fileprivate var bundleIdentifier: String? {
-        guard case .app(let app) = content else { return nil }
-        return app.bundleIdentifier
+        switch content {
+        case .app(let app): app.bundleIdentifier
+        case .appFolder(let folder): folder.bundleIdentifiers.first
+        default: nil
+        }
     }
 
     var isDropGap: Bool { id.hasPrefix(Self.dropGapPrefix) }

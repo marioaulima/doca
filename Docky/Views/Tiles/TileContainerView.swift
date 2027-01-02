@@ -46,6 +46,8 @@ struct TileContainerView: View {
     /// The tile the dragged app is held over, before and after it is offered as
     /// the target.
     @State private var folderWait: (tileID: String, offer: DispatchWorkItem)?
+    /// The folder the dropped apps are flying into.
+    @State private var receivingFolder: (tileID: String, join: FolderJoin)?
     @State private var draggedTrashTargetTileID: String?
     @State private var draggedAdditionalTileIDs: [String] = []
     @State private var draggedPickupCandidateTileID: String?
@@ -321,7 +323,7 @@ struct TileContainerView: View {
         MagnifiedTileSlot(
             tile: tile,
             isDocumentDropTarget: !isTrashTile && dockDrag.documentTargetTileID == tile.id,
-            isAppFolderDropTarget: draggedAppFolderTargetTileID == tile.id,
+            folderJoin: folderJoin(of: tile),
             isTrashDropTarget: draggedTrashTargetTileID == tile.id
                 || (isTrashTile && dockDrag.documentTargetTileID == tile.id),
             sizing: tileSizing,
@@ -362,6 +364,15 @@ struct TileContainerView: View {
                 revision: layout.tileMotion.revision
             ))
             .transition(.identity)
+    }
+
+    private func folderJoin(of tile: Tile) -> FolderJoin? {
+        if let receivingFolder, receivingFolder.tileID == tile.id { return receivingFolder.join }
+        guard folderWait?.tileID == tile.id else { return nil }
+        return FolderJoin(
+            phase: draggedAppFolderTargetTileID == tile.id ? .ready : .waiting,
+            apps: draggedSelectionBundleIdentifiers
+        )
     }
 
     private func opacity(of tile: Tile, isLeaving: Bool) -> Double {
@@ -1289,11 +1300,20 @@ struct TileContainerView: View {
         folderWait?.offer.cancel()
         folderWait = nil
         draggedAppFolderTargetTileID = nil
-        guard let tileID else { return }
+        guard let tileID else {
+            DraggedTilePanel.shared.scale(to: FolderJoin.draggedScale(nil), over: 0.2)
+            return
+        }
+        DraggedTilePanel.shared.scale(to: FolderJoin.draggedScale(.waiting), over: Self.folderDwell)
         // A pointer at rest sends no events, also when the row moves under it.
         let offer = DispatchWorkItem {
             if isPointer(over: tileID) {
                 draggedAppFolderTargetTileID = tileID
+                DraggedTilePanel.shared.scale(to: FolderJoin.draggedScale(.ready), over: 0.25)
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                if let draggedTile {
+                    DraggedTilePanel.shared.setLabel(draggedTileLabel(for: draggedTile), edge: position)
+                }
             } else {
                 folderWait = nil
             }
@@ -1369,20 +1389,34 @@ struct TileContainerView: View {
         // The tile the icon flies to. It fades where it was let go when the
         // tile left the dock.
         var landingTileID: String? = tile.id
+        var joinedApps: [String] = []
         if let removal = pendingRemoval(of: tile) {
             landingTileID = nil
             remove(tile, by: removal)
         } else if let groupTargetTileID = draggedAppFolderTargetTileID,
                   draggedBundleIdentifier != nil {
-            if store.groupApps(bundleIdentifiers: draggedSelectionBundleIdentifiers, intoTileID: groupTargetTileID) {
-                landingTileID = nil
+            let apps = draggedSelectionBundleIdentifiers
+            if store.groupApps(bundleIdentifiers: apps, intoTileID: groupTargetTileID) {
+                landingTileID = folderTileID(holding: apps)
+                joinedApps = apps
             }
         } else if !hasCollectedAdditionalAppsDuringDrag, case .slot(let slot) = draggedTileGap {
             // Apps picked up along the way are only for making a folder.
             landingTileID = move(tile, to: slot)
         }
 
-        finishDrag(landingOn: landingTileID)
+        if let landingTileID, !joinedApps.isEmpty {
+            finishDrag(joining: landingTileID, with: joinedApps)
+        } else {
+            finishDrag(landingOn: landingTileID)
+        }
+    }
+
+    private func folderTileID(holding apps: [String]) -> String? {
+        store.tiles.first {
+            guard case .appFolder(let folder) = $0.content else { return false }
+            return Set(folder.bundleIdentifiers).isSuperset(of: apps)
+        }?.id
     }
 
     /// Saves the tile in the place held open for it.
@@ -1438,9 +1472,57 @@ struct TileContainerView: View {
             return
         }
         landingTileID = tileID
-        DraggedTilePanel.shared.land(at: { iconCenter(ofTileID: tileID) }) {
+        DraggedTilePanel.shared.land(at: { landing(onTileID: tileID) }) {
             if landingTileID == tileID { landingTileID = nil }
             activity?.isDragged = false
+        }
+    }
+
+    /// Flies the icon into its place in the folder.
+    private func finishDrag(joining tileID: String, with apps: [String]) {
+        let activity = draggedTileID.map { TileStatusStore.shared.activity(layout.sourceID(for: $0)) }
+        clearDragState()
+        TileDragSession.shared.end()
+
+        receivingFolder = (tileID, FolderJoin(phase: .receiving, apps: apps))
+        let place = apps.first.flatMap { placeInFolder(ofTileID: tileID, for: $0) }
+        DraggedTilePanel.shared.land(
+            at: {
+                landing(onTileID: tileID).map { folder in
+                    guard let place else { return .init(center: folder.center, scale: folder.scale * 0.2) }
+                    return .init(
+                        center: CGPoint(
+                            x: folder.center.x + place.offset.width * folder.scale,
+                            y: folder.center.y - place.offset.height * folder.scale
+                        ),
+                        scale: folder.scale * place.scale
+                    )
+                }
+            },
+            fades: place == nil
+        ) {
+            if receivingFolder?.tileID == tileID { receivingFolder = nil }
+            activity?.isDragged = false
+        }
+    }
+
+    /// Where a folder draws one of its apps, from the folder's middle, and how
+    /// large, while it is open for that app. Nil if it does not draw it.
+    private func placeInFolder(ofTileID tileID: String, for app: String) -> (offset: CGSize, scale: CGFloat)? {
+        guard case .appFolder(let folder) = store.tiles.first(where: { $0.id == tileID })?.content,
+              folder.displayMode == .grid,
+              !store.isInlineAppFolderExpanded(folderID: folder.identifier),
+              let index = folder.bundleIdentifiers.firstIndex(of: app) else {
+            return nil
+        }
+        let iconSize = effectiveTileSize
+        let grid = FolderGrid(
+            size: iconSize - 2 * floor(iconSize * 3 / 32),
+            isCircular: preferences.effectiveTileClipShape == .circle
+        )
+        let scale = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : FolderJoin.folderScale
+        return grid.offset(of: index).map {
+            (CGSize(width: $0.width * scale, height: $0.height * scale), grid.side * scale / max(iconSize, 1))
         }
     }
 
@@ -1467,6 +1549,10 @@ struct TileContainerView: View {
             draggedIcon(for: tile, size: size),
             size: size,
             center: CGPoint(x: pointer.x + draggedTileGrabOffset.dx, y: pointer.y + draggedTileGrabOffset.dy),
+            grip: UnitPoint(
+                x: 0.5 - draggedTileGrabOffset.dx / max(size.width, 1),
+                y: 0.5 + draggedTileGrabOffset.dy / max(size.height, 1)
+            ),
             above: layout.window
         )
     }
@@ -1489,8 +1575,15 @@ struct TileContainerView: View {
         ).map { CGRect(origin: $0, size: frame.size) }
     }
 
-    private func iconCenter(ofTileID tileID: String) -> CGPoint? {
-        layout.tileFrames[tileID].flatMap(screenFrame(of:)).map { CGPoint(x: $0.midX, y: $0.midY) }
+    private func landing(onTileID tileID: String) -> DraggedTilePanel.Landing? {
+        guard let tile = store.tiles.first(where: { $0.id == tileID }),
+              let frame = layout.tileFrames[tileID].flatMap(screenFrame(of:)) else {
+            return nil
+        }
+        let size = draggedIconSize(of: tile)
+        let magnification = position.isVertical ? frame.height / max(size.height, 1) : frame.width / max(size.width, 1)
+        // A tile that is still opening is narrower, and its icon is not.
+        return .init(center: CGPoint(x: frame.midX, y: frame.midY), scale: max(1, magnification))
     }
 
     private func updateDraggedOut(_ tile: Tile, pointer: CGPoint) {
@@ -1562,6 +1655,10 @@ struct TileContainerView: View {
 
     private func draggedTileLabel(for tile: Tile) -> String? {
         if pendingRemoval(of: tile) != nil { return String(localized: "Remove") }
+        if let target = draggedAppFolderTargetTileID.flatMap({ id in pinnedTiles.first { $0.id == id } }) {
+            guard case .appFolder(let folder) = target.content else { return String(localized: "New Folder") }
+            return String(localized: "Add to “\(folder.displayName)”")
+        }
         switch tile.content {
         case .spacer, .flexibleSpacer, .divider:
             return nil
@@ -1882,7 +1979,10 @@ struct TileContainerView: View {
                 continue
             }
 
-            let targetFrame = frame.insetBy(dx: frame.width * 0.18, dy: frame.height * 0.18)
+            // Once the folder is offered, it takes more than a small slip to
+            // lose it.
+            let inset = tile.id == draggedAppFolderTargetTileID ? 0.04 : 0.18
+            let targetFrame = frame.insetBy(dx: frame.width * inset, dy: frame.height * inset)
             if targetFrame.contains(location) {
                 return tile.id
             }
@@ -2303,7 +2403,7 @@ private struct TileSizing: Equatable {
 private struct MagnifiedTileSlot: View {
     let tile: Tile
     let isDocumentDropTarget: Bool
-    let isAppFolderDropTarget: Bool
+    let folderJoin: FolderJoin?
     let isTrashDropTarget: Bool
     let sizing: TileSizing
     let magnification: TileMagnificationSlot
@@ -2322,7 +2422,7 @@ private struct MagnifiedTileSlot: View {
             tile: tile,
             isDragging: tile.isDropGap,
             isDocumentDropTarget: isDocumentDropTarget,
-            isAppFolderDropTarget: isAppFolderDropTarget,
+            folderJoin: folderJoin,
             isTrashDropTarget: isTrashDropTarget,
             renderedTileSize: iconSize
         )

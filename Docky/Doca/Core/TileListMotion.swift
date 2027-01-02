@@ -88,6 +88,7 @@ nonisolated struct TileListMotion: Sendable {
 
         // A tile that leaves stays behind the tile it used to follow.
         let kept = Set(items.map(\.id))
+        let replacements = replacements(among: items, old: old)
         var anchor: String?
         for entry in entries {
             let previous = anchor
@@ -101,14 +102,15 @@ nonisolated struct TileListMotion: Sendable {
             let index = previous.flatMap { id in next.firstIndex { $0.item.id == id } }.map { $0 + 1 } ?? 0
             next.insert(leaving, at: index)
             // What followed a gap now follows the tile that takes its place.
-            if entry.item.isGap, let heir = next.dropFirst(index + 1).first, old[heir.item.id]?.to != 1 {
-                anchor = heir.item.id
+            if let heir = next.dropFirst(index + 1).first, old[heir.item.id]?.to != 1 {
+                let replaced = replacements[heir.item.id]
+                if replaced == entry.item.id || (entry.item.isGap && replaced == nil) { anchor = heir.item.id }
             }
         }
 
         entries = next
         restartClosingGaps(at: time)
-        handOverRoom(at: time, old: old)
+        handOverRoom(at: time, old: old, replacements: replacements)
         if !animated {
             for index in entries.indices {
                 entries[index].from = entries[index].to
@@ -132,7 +134,7 @@ nonisolated struct TileListMotion: Sendable {
     /// dropped takes the gap's. So does a gap that only changes its name, and an
     /// app that is kept in the dock or no longer kept. All of them happen in
     /// place, so nothing should move.
-    private mutating func handOverRoom(at time: TimeInterval, old: [String: Entry]) {
+    private mutating func handOverRoom(at time: TimeInterval, old: [String: Entry], replacements: [String: String]) {
         func target(_ entry: Entry) -> CGFloat { old[entry.item.id]?.to ?? 0 }
         let givers = entries.indices.filter { entries[$0].to == 0 && target(entries[$0]) == 1 }
         for giver in givers {
@@ -140,11 +142,25 @@ nonisolated struct TileListMotion: Sendable {
                 entries[index].to == 1
                     && target(entries[index]) == 0
                     && canHandOver(entries[giver].item, to: entries[index].item)
+                    && replacements[entries[index].item.id, default: entries[giver].item.id] == entries[giver].item.id
                     && isSamePlace(giver, index, at: time)
             }) else { continue }
             entries[receiver].from = min(1, entries[receiver].from + entries[giver].from)
             entries[giver].from = 0
         }
+    }
+
+    /// The new tiles of apps that had another one with room of its own, and the
+    /// old ones. A gap beside them closes: it stood for something else, such as
+    /// the app that was dropped on this one to make a folder.
+    private func replacements(among items: [Item], old: [String: Entry]) -> [String: String] {
+        let kept = Set(items.map(\.id))
+        let leaving = entries.filter { $0.to == 1 && $0.item.app != nil && !kept.contains($0.item.id) }
+        var result: [String: String] = [:]
+        for item in items where old[item.id] == nil {
+            result[item.id] = leaving.first { $0.item.app == item.app }?.item.id
+        }
+        return result
     }
 
     private func canHandOver(_ giver: Item, to receiver: Item) -> Bool {

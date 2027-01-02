@@ -6,6 +6,26 @@
 import AppKit
 import SwiftUI
 
+/// The size of the carried icon, and the point of it that stays under the
+/// pointer.
+@Observable
+private final class CarriedIconPose {
+    var scale: CGFloat = 1
+    var grip = UnitPoint.center
+}
+
+private struct CarriedIcon<Icon: View>: View {
+    let icon: Icon
+    let pose: CarriedIconPose
+    let panelSize: CGSize
+
+    var body: some View {
+        icon
+            .scaleEffect(pose.scale, anchor: pose.grip)
+            .frame(width: panelSize.width, height: panelSize.height)
+    }
+}
+
 /// Carries the dragged icon. The dock's window is barely larger than the dock,
 /// so an icon drawn inside it is cut off as soon as it leaves the row.
 final class DraggedTilePanel {
@@ -24,6 +44,8 @@ final class DraggedTilePanel {
     private var center = CGPoint.zero
     private var motion: Timer?
     private var onMotionEnd: (() -> Void)?
+    private let pose = CarriedIconPose()
+    private var scaling: Timer?
 
     private init() {
         panel = Panel(
@@ -50,8 +72,12 @@ final class DraggedTilePanel {
         panel.contentView = container
     }
 
-    func show(_ icon: some View, size: CGSize, center: CGPoint, above window: NSWindow?) {
+    /// - Parameter grip: The point of the icon that is under the pointer.
+    func show(_ icon: some View, size: CGSize, center: CGPoint, grip: UnitPoint, above window: NSWindow?) {
         finishMotion()
+        scaling?.invalidate()
+        pose.scale = 1
+        pose.grip = grip
         // Room for a badge, a shadow and the fanned icons of a group.
         let margin = max(size.width, size.height) * 0.5
         let panelSize = CGSize(width: size.width + margin * 2, height: size.height + margin * 2)
@@ -68,7 +94,16 @@ final class DraggedTilePanel {
 
     /// Changes what the panel carries, without moving it.
     func setIcon(_ icon: some View) {
-        host.rootView = AnyView(icon.frame(width: host.frame.width, height: host.frame.height))
+        host.rootView = AnyView(CarriedIcon(icon: icon, pose: pose, panelSize: host.frame.size))
+    }
+
+    /// Shrinks the icon toward the pointer, or lets it grow back.
+    func scale(to target: CGFloat, over duration: TimeInterval) {
+        scaling?.invalidate()
+        let start = pose.scale
+        scaling = Self.run(for: duration) { [weak self] progress in
+            self?.pose.scale = start + (target - start) * progress
+        }
     }
 
     func move(to center: CGPoint) {
@@ -89,22 +124,48 @@ final class DraggedTilePanel {
         }
     }
 
+    /// The place the icon flies to, on screen, and the size it has there.
+    struct Landing {
+        let center: CGPoint
+        let scale: CGFloat
+    }
+
     /// Flies the icon to its place in the dock. `target` is read on every step
     /// because the place is still moving while the other tiles make room. A
     /// tile that is new to the dock has none until the next layout.
-    func land(at target: @escaping () -> CGPoint?, completion: @escaping () -> Void) {
-        let start = center
+    /// - Parameter fades: Whether nothing in the dock takes over from it.
+    func land(
+        at target: @escaping () -> Landing?,
+        fades: Bool = false,
+        completion: @escaping () -> Void
+    ) {
+        releaseGrip()
+        let start = center, startScale = pose.scale
         animate(completion: completion) { [weak self] progress in
             guard let self, let end = target() else { return }
             self.move(to: CGPoint(
-                x: start.x + (end.x - start.x) * progress,
-                y: start.y + (end.y - start.y) * progress
+                x: start.x + (end.center.x - start.x) * progress,
+                y: start.y + (end.center.y - start.y) * progress
             ))
+            pose.scale = startScale + (end.scale - startScale) * progress
+            if fades { panel.alphaValue = min(1, (1 - progress) * 3) }
         }
+    }
+
+    /// From here on the icon scales around its middle. It stays where it is.
+    private func releaseGrip() {
+        scaling?.invalidate()
+        let shift = CGVector(
+            dx: (pose.grip.x - 0.5) * iconArea.frame.width * (1 - pose.scale),
+            dy: (0.5 - pose.grip.y) * iconArea.frame.height * (1 - pose.scale)
+        )
+        pose.grip = .center
+        move(to: CGPoint(x: center.x + shift.dx, y: center.y + shift.dy))
     }
 
     /// Shrinks and fades the icon where it is.
     func dismiss() {
+        releaseGrip()
         animate { [weak self] progress in
             guard let self else { return }
             panel.alphaValue = 1 - progress
@@ -127,17 +188,27 @@ final class DraggedTilePanel {
         }
         TileTooltipController.shared.hide(from: iconArea)
         onMotionEnd = completion
+        motion = Self.run(for: 0.2, step: step) { [weak self] in self?.finishMotion() }
+    }
+
+    private static func run(
+        for duration: TimeInterval,
+        step: @escaping (CGFloat) -> Void,
+        completion: (() -> Void)? = nil
+    ) -> Timer {
         let start = CACurrentMediaTime()
-        let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.2
-        let timer = Timer(timeInterval: 1 / 120, repeats: true) { [weak self] _ in
+        let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : duration
+        let timer = Timer(timeInterval: 1 / 120, repeats: true) { timer in
             MainActor.assumeIsolated {
                 let linear = duration > 0 ? min(1, (CACurrentMediaTime() - start) / duration) : 1
                 step(1 - pow(1 - linear, 3))
-                if linear >= 1 { self?.finishMotion() }
+                guard linear >= 1 else { return }
+                timer.invalidate()
+                completion?()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
-        motion = timer
+        return timer
     }
 
     /// Ends a landing or a fade, at once if a new drag interrupts it.
