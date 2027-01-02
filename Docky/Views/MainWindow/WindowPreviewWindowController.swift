@@ -140,7 +140,7 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
 
         anchor = (sourceFrame, preferredEdge)
         let (windowSize, rootView) = sizedContent(sourceTileID: sourceTileID)
-        let hostingView = NSHostingView(rootView: rootView)
+        let hostingView = PanelHostingView(rootView: rootView)
         self.hostingView = hostingView
 
         let finalOrigin = frameOrigin(

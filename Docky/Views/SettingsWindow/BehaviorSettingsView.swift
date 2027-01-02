@@ -506,9 +506,7 @@ struct BehaviorSettingsView: View {
                     }
                     .labelsHidden()
 
-                    Text(preferences.widgetHoverPreviewDelay == 0
-                        ? "Off"
-                        : "\(String(format: "%.2f", preferences.widgetHoverPreviewDelay)) s")
+                    Text("\(String(format: "%.2f", preferences.widgetHoverPreviewDelay)) s")
                         .foregroundStyle(.secondary)
                         .frame(width: 56, alignment: .trailing)
                 }
