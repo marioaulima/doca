@@ -256,18 +256,24 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
 
         pendingDismissTask?.cancel()
         pendingDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: Self.dismissGrace)
-            guard !Task.isCancelled else { return }
-            guard self.currentTileID == sourceTileID, !self.isInUse else { return }
+            // The pointer can be in the preview longer than this before an
+            // event says so, or cross it without one.
+            repeat {
+                try? await Task.sleep(for: Self.dismissGrace)
+                guard !Task.isCancelled else { return }
+                guard self.currentTileID == sourceTileID, !self.isInUse else { return }
+            } while self.window?.frame.contains(NSEvent.mouseLocation) == true
             self.dismiss(sourceTileID: sourceTileID)
         }
     }
 
-    /// The pointer left the dock that this preview holds. Unless it went into
-    /// the preview, waiting for it would only keep the dock out for longer.
+    /// The pointer left the dock that this preview holds. Unless it is in the
+    /// preview or can be on its way there, waiting for it would only keep the
+    /// dock out for longer.
     func pointerDidLeave(_ mainWindow: MainWindow) {
-        guard heldMainWindow === mainWindow, !isInUse,
-              window?.frame.contains(NSEvent.mouseLocation) == false else { return }
+        guard heldMainWindow === mainWindow, !isInUse, let window else { return }
+        let way = DockPlacement.way(to: window.frame, pastDock: mainWindow.frame, edge: mainWindow.position)
+        guard !way.contains(NSEvent.mouseLocation) else { return }
         dismissCurrent()
     }
 
@@ -285,7 +291,8 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         if isHovered {
             pendingDismissTask?.cancel()
             pendingDismissTask = nil
-        } else {
+        } else if dock.hoveredTileID.value.map(dock.sourceID(for:)) != sourceTileID {
+            // On its icon again, the pointer closes it when it leaves that.
             requestDismiss(sourceTileID: sourceTileID)
         }
     }

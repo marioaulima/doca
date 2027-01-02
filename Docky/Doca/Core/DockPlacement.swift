@@ -115,6 +115,18 @@ nonisolated enum DockPlacement {
         )
     }
 
+    /// The frame of a window that opened beside the dock, such as a preview,
+    /// and the space between it and the dock's edge. Such a window can reach
+    /// past the end of the dock, and a pointer on its way there from a tile
+    /// leaves the dock first.
+    ///
+    /// - Parameter dock: The dock's window, which goes up to the edge.
+    static func way(to window: CGRect, pastDock dock: CGRect, edge: DockEdge) -> CGRect {
+        window.union(edge.isVertical
+            ? CGRect(x: dock.minX, y: window.minY, width: dock.width, height: window.height)
+            : CGRect(x: window.minX, y: dock.minY, width: window.width, height: dock.height))
+    }
+
     // MARK: Autohide
 
     /// Where a dock waits while hidden: just past its edge of the display.
