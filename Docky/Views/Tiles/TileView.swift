@@ -385,10 +385,10 @@ struct TileView: View {
     }
 
     /// Combined darken trigger: pressed (mouse-down before release,
-    /// tracked by `TilePressService`'s NSEvent monitor) or active
-    /// drop-target. Drives the `.brightness` darken below.
+    /// tracked by `TilePressService`'s NSEvent monitor), its menu is open,
+    /// or active drop-target. Drives the `.brightness` darken below.
     private var pressDarkenSignal: Bool {
-        participatesInPressDarken && (activity.isPressed || isDocumentDropTarget)
+        participatesInPressDarken && (activity.isPressed || isContextMenuPresented || isDocumentDropTarget)
     }
 
     private var showsAppFolderDropBackdrop: Bool {
