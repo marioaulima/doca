@@ -92,6 +92,19 @@ nonisolated struct AppWindow: Identifiable, Hashable, @unchecked Sendable {
     /// Compatibility alias matching the previous API surface.
     nonisolated var screenBounds: CGRect? { frame }
 
+    /// What can change about a window besides its title, for whoever doesn't
+    /// show that. Some windows change it several times a second.
+    nonisolated struct Placement: Equatable, Sendable {
+        let id: WindowID
+        let cgWindowID: CGWindowID?
+        let frame: CGRect?
+        let isMinimized: Bool
+    }
+
+    nonisolated var placement: Placement {
+        Placement(id: id, cgWindowID: cgWindowID, frame: frame, isMinimized: isMinimized)
+    }
+
     nonisolated static func == (lhs: AppWindow, rhs: AppWindow) -> Bool {
         CFEqual(lhs.element, rhs.element)
             && lhs.bundleIdentifier == rhs.bundleIdentifier

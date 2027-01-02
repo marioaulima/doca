@@ -692,9 +692,10 @@ final class WorkspaceService: ObservableObject {
 
     /// Follows the registry's window list.
     ///
-    /// Also refreshes the running-apps list, to catch apps that never report
-    /// having finished launching. That lists every running app, so once per
-    /// burst of window changes is enough.
+    /// Also refreshes the running-apps list when an app opens its first window
+    /// or loses its last one, to catch apps that never report having finished
+    /// launching. That lists every running app, so it is not done for anything
+    /// else that happens to a window: some change their title all the time.
     private func subscribeToRegistry() {
         WindowRegistry.shared.$windows
             .receive(on: DispatchQueue.main)
@@ -704,6 +705,8 @@ final class WorkspaceService: ObservableObject {
             .store(in: &cancellables)
 
         WindowRegistry.shared.$windows
+            .map { Set($0.map(\.processIdentifier)) }
+            .removeDuplicates()
             .throttle(for: .milliseconds(100), scheduler: DispatchQueue.main, latest: true)
             .sink { [weak self] _ in
                 self?.refreshRunningApps()

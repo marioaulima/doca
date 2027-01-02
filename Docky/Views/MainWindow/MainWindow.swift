@@ -818,6 +818,8 @@ final class MainWindow: NSPanel {
         // registry's AX resize/move signal. Debounce so a drag-resize doesn't
         // hammer the overlap recomputation.
         WindowRegistry.shared.$windows
+            .map { $0.map(\.placement) }
+            .removeDuplicates()
             .debounce(for: .milliseconds(80), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateFullscreenStateAndApply(animated: true)
