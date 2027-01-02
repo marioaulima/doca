@@ -716,10 +716,8 @@ final class MainWindow: NSPanel {
             }
             .store(in: &cancellables)
 
-        // Keep the dock visible while any drag is in flight (Finder→dock,
-        // palette, or icon-out-of-folder). The cursor can briefly be outside
-        // the dock window during the transit, so without this the dock would
-        // start to auto-hide just as the user is moving the drag toward it.
+        // Bring the dock out for a drag (Finder→dock, palette, or
+        // icon-out-of-folder), and let it go again at the end.
         DockDragService.shared.$kind
             .map { $0 != nil }
             .removeDuplicates()
@@ -950,6 +948,7 @@ final class MainWindow: NSPanel {
         isPointerOnDock = false
         fullscreenRevealWorkItem?.cancel()
         fullscreenRevealWorkItem = nil
+        WindowPreviewWindowController.shared.pointerDidLeave(self)
         scheduleHideIfNeeded()
     }
 
@@ -1085,9 +1084,18 @@ final class MainWindow: NSPanel {
             || isMenuOpen
             || (wasPressed && NSEvent.pressedMouseButtons & 1 != 0)
             || editMode.isActive
-            || DockDragService.shared.kind != nil
+            || isDragHoldingDock
             // The Search widget is being typed in.
             || (isKeyWindow && Self.allowsKeyWindow)
+    }
+
+    /// A drag over the dock keeps it, and so does one that came out of a
+    /// folder of the dock or that opened one. A drag that only passed by does
+    /// not, even though it goes on.
+    private var isDragHoldingDock: Bool {
+        let drag = DockDragService.shared
+        return drag.kind != nil
+            && (drag.cursorLocation != nil || drag.springLoadedTileID != nil || drag.sourceFolderTileID != nil)
     }
 
     override func resignKey() {

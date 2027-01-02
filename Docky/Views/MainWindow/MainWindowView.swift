@@ -369,6 +369,7 @@ final class ClickThroughHostingView: NSHostingView<MainWindowView> {
         // recovered from the pasteboard (which only carries the variant ID).
         DockEditModeService.shared.paletteDropDestination = nil
         restoreSystemDragImage()
+        (window as? MainWindow)?.pointerDidMove()
     }
 
     override func draggingEnded(_ sender: any NSDraggingInfo) {

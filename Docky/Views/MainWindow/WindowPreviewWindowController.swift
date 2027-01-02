@@ -263,6 +263,14 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         }
     }
 
+    /// The pointer left the dock that this preview holds. Unless it went into
+    /// the preview, waiting for it would only keep the dock out for longer.
+    func pointerDidLeave(_ mainWindow: MainWindow) {
+        guard heldMainWindow === mainWindow, !isInUse,
+              window?.frame.contains(NSEvent.mouseLocation) == false else { return }
+        dismissCurrent()
+    }
+
     private func contextMenuClosed() {
         guard let currentTileID, let window else { return }
         // The menu may have kept the pointer's exit to itself.
