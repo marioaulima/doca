@@ -4,7 +4,7 @@
 //
 //  Hover-driven per-tile counterpart to WindowSwitcherOverlayWindowController.
 //  Mirrors WidgetExpansionWindowController's mechanics: a singleton custom
-//  borderless NSWindow at .mainMenu level that slide+fades into place over
+//  borderless NSPanel at .mainMenu level that slide+fades into place over
 //  the source tile's frame. The SwiftUI content (thumbnails or list) is the
 //  same as the global switcher's so the two presentations stay coherent
 //  without coupling their state.
@@ -30,13 +30,21 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
     private var isPreviewHovered = false
     private var isHoldingDockVisible = false
     private weak var heldMainWindow: MainWindow?
+    /// The dock whose tile was last presented.
+    private var dock = DockLayoutService.shared
     private var pendingDismissTask: Task<Void, Never>?
     private var dismissAnimationTask: Task<Void, Never>?
+    private var hostingView: NSHostingView<AnyView>?
+    /// Where the open preview points to, to fit it again when cards come and go.
+    private var anchor: (sourceFrame: CGRect, preferredEdge: NSRectEdge)?
+    private var subscriptions: Set<AnyCancellable> = []
 
     private init() {
-        let window = NSWindow(
+        // Nonactivating like the dock, or a menu opened in the preview would
+        // make Doca the active app.
+        let window = NSPanel(
             contentRect: .zero,
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -45,7 +53,23 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         window.backgroundColor = .clear
         window.isOpaque = false
         window.hasShadow = false
+        window.hidesOnDeactivate = false
+        window.animationBehavior = .none
         super.init(window: window)
+
+        // `receive(on:)` because `@Published` sends before the value is set.
+        WindowPreviewService.shared.$windows
+            .map(\.count)
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.fitToContent() }
+            .store(in: &subscriptions)
+        WindowPreviewService.shared.$isContextMenuPresented
+            .removeDuplicates()
+            .filter { !$0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.contextMenuClosed() }
+            .store(in: &subscriptions)
     }
 
     @available(*, unavailable)
@@ -61,13 +85,15 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         forBundleIdentifier bundleID: String,
         sourceTileID: String,
         sourceFrame: CGRect,
-        preferredEdge: NSRectEdge
+        preferredEdge: NSRectEdge,
+        dock: DockLayoutService
     ) -> Bool {
         present(
             forBundleIdentifiers: [bundleID],
             sourceTileID: sourceTileID,
             sourceFrame: sourceFrame,
-            preferredEdge: preferredEdge
+            preferredEdge: preferredEdge,
+            dock: dock
         )
     }
 
@@ -78,9 +104,10 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         forBundleIdentifiers bundleIDs: [String],
         sourceTileID: String,
         sourceFrame: CGRect,
-        preferredEdge: NSRectEdge
+        preferredEdge: NSRectEdge,
+        dock: DockLayoutService
     ) -> Bool {
-        guard let window else { return false }
+        guard let window, !WindowPreviewService.shared.isContextMenuPresented else { return false }
 
         let didLoad = WindowPreviewService.shared.present(
             forBundleIdentifiers: bundleIDs,
@@ -97,7 +124,12 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
             return true
         }
 
+        // The hold on the previous dock must not outlive the move.
+        if self.dock !== dock { endDockVisibilityHoldIfNeeded() }
+        self.dock = dock
         currentTileID = sourceTileID
+        // The pointer may not have been reported leaving the previous preview.
+        isPreviewHovered = false
         currentBundleIdentifier = bundleIDs.count == 1 ? bundleIDs.first : nil
         activeSourceTileID = sourceTileID
         pendingDismissTask?.cancel()
@@ -106,23 +138,10 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         dismissAnimationTask = nil
         beginDockVisibilityHoldIfNeeded()
 
-        // Two-pass sizing: measure the natural content, then re-host the
-        // root view inside an explicit centered frame so the content stays
-        // visually centered when the window is floored to the minimum
-        // size (one-card thumbnail layouts are narrower than 240pt, and
-        // NSHostingView would otherwise top-leading-align the content,
-        // leaving the visible card offset from the source tile's midX).
-        let sizingHostingView = NSHostingView(rootView: WindowPreviewWindowContent(sourceTileID: sourceTileID))
-        sizingHostingView.layoutSubtreeIfNeeded()
-        let fittingSize = sizingHostingView.fittingSize
-        let windowSize = CGSize(
-            width: max(fittingSize.width, 240),
-            height: max(fittingSize.height, 80)
-        )
-        let hostingView = NSHostingView(
-            rootView: WindowPreviewWindowContent(sourceTileID: sourceTileID)
-                .frame(width: windowSize.width, height: windowSize.height)
-        )
+        anchor = (sourceFrame, preferredEdge)
+        let (windowSize, rootView) = sizedContent(sourceTileID: sourceTileID)
+        let hostingView = PanelHostingView(rootView: rootView)
+        self.hostingView = hostingView
 
         let finalOrigin = frameOrigin(
             for: windowSize,
@@ -133,9 +152,14 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         let finalFrame = CGRect(origin: finalOrigin, size: windowSize)
         let initialFrame = CGRect(origin: initialOrigin, size: windowSize)
 
+        // Moving from app to app slides the open preview over instead of
+        // fading a new one in.
+        let isSwitching = window.isVisible && window.alphaValue > 0
         window.contentView = hostingView
-        window.setFrame(initialFrame, display: false)
-        window.alphaValue = 0
+        if !isSwitching {
+            window.setFrame(initialFrame, display: false)
+            window.alphaValue = 0
+        }
         window.orderFront(nil)
 
         NSAnimationContext.runAnimationGroup { context in
@@ -146,6 +170,40 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         }
 
         return true
+    }
+
+    /// Two-pass sizing: measure the natural content, then host the
+    /// root view inside an explicit centered frame so the content stays
+    /// visually centered when the window is floored to the minimum
+    /// size (one-card thumbnail layouts are narrower than 240pt, and
+    /// NSHostingView would otherwise top-leading-align the content,
+    /// leaving the visible card offset from the source tile's midX).
+    private func sizedContent(sourceTileID: String) -> (size: CGSize, rootView: AnyView) {
+        let content = WindowPreviewWindowContent(sourceTileID: sourceTileID)
+        let sizingHostingView = NSHostingView(rootView: content)
+        sizingHostingView.layoutSubtreeIfNeeded()
+        let fittingSize = sizingHostingView.fittingSize
+        let size = CGSize(
+            width: max(fittingSize.width, 240),
+            height: max(fittingSize.height, 80)
+        )
+        return (size, AnyView(content.frame(width: size.width, height: size.height)))
+    }
+
+    /// A window opened or closed while its app's preview is showing.
+    private func fitToContent() {
+        guard let currentTileID, let anchor, let window, window.isVisible, let hostingView,
+              !WindowPreviewService.shared.windows.isEmpty else { return }
+        let (size, rootView) = sizedContent(sourceTileID: currentTileID)
+        guard size != window.frame.size else { return }
+
+        hostingView.rootView = rootView
+        let origin = frameOrigin(for: size, sourceFrame: anchor.sourceFrame, preferredEdge: anchor.preferredEdge)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Self.animationDuration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            window.animator().setFrame(CGRect(origin: origin, size: size), display: true)
+        }
     }
 
     func dismiss(sourceTileID: String) {
@@ -187,17 +245,43 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         }
     }
 
+    /// The pointer is in the preview or in a menu opened from it.
+    private var isInUse: Bool {
+        isPreviewHovered || WindowPreviewService.shared.isContextMenuPresented
+    }
+
     func requestDismiss(sourceTileID: String) {
         guard currentTileID == sourceTileID else { return }
-        guard !isPreviewHovered else { return }
+        guard !isInUse else { return }
 
         pendingDismissTask?.cancel()
         pendingDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: Self.dismissGrace)
-            guard !Task.isCancelled else { return }
-            guard self.currentTileID == sourceTileID, !self.isPreviewHovered else { return }
+            // The pointer can be in the preview longer than this before an
+            // event says so, or cross it without one.
+            repeat {
+                try? await Task.sleep(for: Self.dismissGrace)
+                guard !Task.isCancelled else { return }
+                guard self.currentTileID == sourceTileID, !self.isInUse else { return }
+            } while self.window?.frame.contains(NSEvent.mouseLocation) == true
             self.dismiss(sourceTileID: sourceTileID)
         }
+    }
+
+    /// The pointer left the dock that this preview holds. Unless it is in the
+    /// preview or can be on its way there, waiting for it would only keep the
+    /// dock out for longer.
+    func pointerDidLeave(_ mainWindow: MainWindow) {
+        guard heldMainWindow === mainWindow, !isInUse, let window else { return }
+        let way = DockPlacement.way(to: window.frame, pastDock: mainWindow.frame, edge: mainWindow.position)
+        guard !way.contains(NSEvent.mouseLocation) else { return }
+        dismissCurrent()
+    }
+
+    private func contextMenuClosed() {
+        guard let currentTileID, let window else { return }
+        // The menu may have kept the pointer's exit to itself.
+        if !window.frame.contains(NSEvent.mouseLocation) { isPreviewHovered = false }
+        requestDismiss(sourceTileID: currentTileID)
     }
 
     fileprivate func setPreviewHovered(_ isHovered: Bool, sourceTileID: String) {
@@ -207,7 +291,8 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         if isHovered {
             pendingDismissTask?.cancel()
             pendingDismissTask = nil
-        } else {
+        } else if dock.hoveredTileID.value.map(dock.sourceID(for:)) != sourceTileID {
+            // On its icon again, the pointer closes it when it leaves that.
             requestDismiss(sourceTileID: sourceTileID)
         }
     }
@@ -231,7 +316,7 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
 
     private func beginDockVisibilityHoldIfNeeded() {
         guard !isHoldingDockVisible else { return }
-        guard let mainWindow = NSApp.windows.compactMap({ $0 as? MainWindow }).first else { return }
+        guard let mainWindow = dock.window else { return }
         mainWindow.beginInteraction()
         heldMainWindow = mainWindow
         isHoldingDockVisible = true
@@ -298,7 +383,7 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
     }
 
     private func convertToScreen(_ frame: CGRect) -> CGRect {
-        guard let dockFrame = NSApp.windows.compactMap({ $0 as? MainWindow }).first?.frame else {
+        guard let dockFrame = dock.window?.frame else {
             return frame
         }
         return CGRect(
@@ -514,8 +599,10 @@ private struct WindowPreviewCard: View {
                     .aspectRatio(contentMode: .fit)
                     .frame(maxWidth: previewWidth, maxHeight: previewHeight)
             } else {
-                Color.black.opacity(0.01)
-                    .frame(maxWidth: previewWidth, maxHeight: previewHeight)
+                Image(nsImage: IconCacheService.shared.displayedIcon(forBundleIdentifier: window.bundleIdentifier))
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 56, height: 56)
             }
         }
         .frame(width: previewWidth, height: previewHeight)

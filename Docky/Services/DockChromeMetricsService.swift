@@ -2,31 +2,26 @@
 //  DockChromeMetricsService.swift
 //  Docky
 //
-//  Live, magnification-aware totals used to size the dock chrome.
-//  `TileContainerView` writes these as a byproduct of the walk it already
-//  does for the anchor offset; `MainWindowView` reads them. Kept on its
-//  own service so the writer (tile view) is NOT an observer — otherwise
-//  every write would re-render the tile view it just measured.
+//  How the dock drawn right now differs from the resting one, measured from
+//  the row of tiles after every layout. The window reads it to know whether
+//  the pointer is on the dock. Kept on its own service so the writer (tile
+//  view) is NOT an observer — otherwise every write would re-render the tile
+//  view it just measured.
 //
 
-import Combine
 import CoreGraphics
 import Foundation
+import Observation
 
-final class DockChromeMetricsService: ObservableObject {
-    static let shared = DockChromeMetricsService()
+@Observable
+final class DockChromeMetricsService {
+    /// How much longer than `chromeSize` the dock is: magnified icons, and
+    /// tiles that are still closing. Negative while a tile opens.
+    private(set) var alongAxisGrowth: CGFloat = 0
 
-    /// Total along-axis growth from magnification, summed across every
-    /// tile. Already incorporates ramp strength via the per-tile sizes.
-    /// Zero when magnification is inactive.
-    @Published private(set) var alongAxisGrowth: CGFloat = 0
-
-    /// How far the chrome's center moves along the axis so it keeps
-    /// covering a tile stack that is shifted to pin the icon under the
-    /// cursor. Zero for a centered stack, which grows evenly both ways.
-    @Published private(set) var alongAxisOffset: CGFloat = 0
-
-    private init() {}
+    /// How far the dock is from where its alignment alone would put it. Zero
+    /// for a centered stack, which grows evenly both ways.
+    private(set) var alongAxisOffset: CGFloat = 0
 
     func setAlongAxis(growth: CGFloat, offset: CGFloat) {
         if abs(alongAxisGrowth - growth) > 0.0001 {

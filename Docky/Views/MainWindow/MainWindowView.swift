@@ -10,60 +10,61 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MainWindowView: View {
-    private let borderWidth: CGFloat = 1
-    private let chromeResizeAnimation: Animation = .easeInOut(duration: 0.18)
+    let layoutService: DockLayoutService
 
-    private let dockSettings = DockSettingsService.shared
-    @Bindable private var preferences = DockyPreferences.shared
-    @ObservedObject private var layoutService = DockLayoutService.shared
-    private let magnification = DockMagnificationService.shared
-    @ObservedObject private var chromeMetrics = DockChromeMetricsService.shared
+    init(layout: DockLayoutService) {
+        layoutService = layout
+    }
 
     var body: some View {
         #if DEBUG
         let _ = Self._printChanges()
         #endif
 
-        let chromeFrameSize = resolvedChromeFrameSize
-        let chromeOffset = resolvedChromeAlongAxisOffset
-        let dockEdge = dockEdgeAlignment
-        let isVertical = preferences.windowPosition
-            .resolved(systemOrientation: dockSettings.orientation)
-            .isVertical
+        let isVertical = layoutService.position.isVertical
 
-        // The chrome is a background so it never sizes the layout. A chrome
-        // grown past the dock (magnification on a dock that fills its
-        // edge) would otherwise enlarge the stack it sits in and shift the
-        // tile canvas, throwing off the cursor-to-tile mapping.
-        TileContainerView()
-            .background(alignment: dockEdge) {
-                chromeBackground()
-                    .frame(width: chromeFrameSize?.width, height: chromeFrameSize?.height)
-                    .offset(x: isVertical ? 0 : chromeOffset, y: isVertical ? chromeOffset : 0)
-                    .allowsHitTesting(true)
-                    // Suppress the implicit easeInOut while magnification is
-                    // tracking the cursor — chrome growth updates per frame
-                    // and a 0.18s tween would visibly lag the pointer. Tile
-                    // add/remove and other resting layout changes still
-                    // animate normally.
-                    .animation(
-                        isTrackingMagnification ? nil : chromeResizeAnimation,
-                        value: chromeFrameSize
-                    )
+        TileContainerView(layout: layoutService)
+            // Keeps the dock at its resting spot inside a window that extends
+            // past it along the axis (see `alongAxisLeadingInset`).
+            .padding(isVertical ? .top : .leading, layoutService.alongAxisLeadingInset)
+            .padding(isVertical ? .bottom : .trailing, layoutService.alongAxisTrailingInset)
+            .padding(layoutService.windowInsets)
+            .compositingGroup()
+            .docaTone()
+            .environment(\.dockLayout, layoutService)
+    }
+}
+
+/// The dock's background. The tile canvas puts it behind the row of tiles and
+/// gives it the row's length, so it grows and shrinks with the tiles instead
+/// of following them on a clock of its own.
+struct DockChromeView: View {
+    private let borderWidth: CGFloat = 1
+
+    private let dockSettings = DockSettingsService.shared
+    @Bindable private var preferences = DockyPreferences.shared
+    private let layoutService: DockLayoutService
+
+    init(layout: DockLayoutService) {
+        layoutService = layout
+    }
+
+    var body: some View {
+        chromeBackground()
+            // Nearly invisible on purpose: a fully clear area would let clicks
+            // between the dock and the edge of the display fall through to the
+            // window below. It goes on behind the dock, because the outermost
+            // point of such a fill does not take clicks. Anything less
+            // transparent would show the window's blur.
+            .background {
+                Color.black.opacity(0.001)
+                    .padding(edgeSet, -layoutService.edgeInset)
             }
-        // Keeps the dock at its resting spot inside a window that extends
-        // past it along the axis (see `alongAxisLeadingInset`).
-        .padding(isVertical ? .top : .leading, layoutService.alongAxisLeadingInset)
-        .padding(isVertical ? .bottom : .trailing, layoutService.alongAxisTrailingInset)
-        .compositingGroup()
+            .allowsHitTesting(true)
     }
 
-    private var isTrackingMagnification: Bool {
-        dockSettings.magnification && magnification.isTrackingPointer
-    }
-
-    private var dockEdgeAlignment: Alignment {
-        switch preferences.windowPosition.resolved(systemOrientation: dockSettings.orientation) {
+    private var edgeSet: Edge.Set {
+        switch layoutService.position {
         case .top: .top
         case .bottom: .bottom
         case .left: .leading
@@ -71,9 +72,25 @@ struct MainWindowView: View {
         }
     }
 
+    /// A theme that brings its own dock background keeps it, whatever dock
+    /// style is selected.
+    private var themeOwnsChrome: Bool {
+        let window = ThemeManager.shared.activeManifest?.appearance.window
+        return window?.tintColor != nil || window?.backgroundImage != nil
+    }
 
     @ViewBuilder
     private func chromeBackground() -> some View {
+        if themeOwnsChrome || DocaPreferences.shared.dockStyle == .glass {
+            glassChromeBackground()
+        } else {
+            let shape = UnevenRoundedRectangle(cornerRadii: chromeCornerRadii, style: .continuous)
+            DockStyleBackground(style: DocaPreferences.shared.dockStyle, shape: shape)
+        }
+    }
+
+    @ViewBuilder
+    private func glassChromeBackground() -> some View {
         let radii = chromeCornerRadii
         backgroundFill(radii: radii)
             .background {
@@ -137,6 +154,11 @@ struct MainWindowView: View {
                 } else {
                     Color(nsColor: preferences.effectiveWindowTintColor)
                         .opacity(preferences.effectiveWindowTintOpacity)
+                        .overlay {
+                            if !themeOwnsChrome {
+                                DocaPreferences.shared.dockTone.glassWash
+                            }
+                        }
                 }
             }
             .clipped()
@@ -195,43 +217,6 @@ struct MainWindowView: View {
     private var maximumCornerRadius: CGFloat {
         let iconHeight = layoutService.scaled(dockSettings.displayTileSize)
         return (iconHeight + layoutService.scaled(preferences.effectiveTileVerticalPadding) * 2) / 2
-    }
-
-    private var resolvedChromeFrameSize: CGSize? {
-        let chromeSize = layoutService.chromeSize
-        guard chromeSize.width > 0, chromeSize.height > 0 else {
-            return nil
-        }
-
-        // Precise per-frame total growth published by `TileContainerView`
-        // as a byproduct of the tile walk it does for the anchor offset.
-        // This naturally handles edge truncation and non-1×1 widgets in
-        // the influence radius — both of which reduce the effective
-        // total below the closed-form constant.
-        let usesFullAxis = preferences.effectiveWindowAxisSizing == .fullAxis
-        let chromeGrowth = chromeMetrics.alongAxisGrowth
-        guard dockSettings.magnification, !usesFullAxis, chromeGrowth > 0 else {
-            return chromeSize
-        }
-
-        let isVertical = preferences.windowPosition
-            .resolved(systemOrientation: dockSettings.orientation)
-            .isVertical
-        if isVertical {
-            return CGSize(width: chromeSize.width, height: chromeSize.height + chromeGrowth)
-        }
-        return CGSize(width: chromeSize.width + chromeGrowth, height: chromeSize.height)
-    }
-
-    /// Along-axis shift that keeps the grown chrome over a tile stack that
-    /// magnification has shifted. Applies only while the chrome is growing.
-    private var resolvedChromeAlongAxisOffset: CGFloat {
-        guard dockSettings.magnification,
-              preferences.effectiveWindowAxisSizing != .fullAxis,
-              chromeMetrics.alongAxisGrowth > 0 else {
-            return 0
-        }
-        return chromeMetrics.alongAxisOffset
     }
 
     private var resolvedBackgroundImage: NSImage? {
@@ -327,33 +312,38 @@ final class ClickThroughHostingView: NSHostingView<MainWindowView> {
         true
     }
 
+    /// Where the drag is, on the same tile that a click there would be on.
+    private func location(of sender: any NSDraggingInfo) -> CGPoint {
+        rootView.layoutService.tileRow.movedOntoTiles(convert(sender.draggingLocation, from: nil))
+    }
+
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        let location = convert(sender.draggingLocation, from: nil)
+        let location = location(of: sender)
         let urls = readURLs(from: sender)
         let pasteboardTypes = sender.draggingPasteboard.types?.map(\.rawValue) ?? []
         if let kind = DockDragService.resolvePreview(from: urls) {
             NSLog(
-                "[Docky] drag entered: kind=%@ urls=%@ pasteboardTypes=%@",
+                "[Doca] drag entered: kind=%@ urls=%@ pasteboardTypes=%@",
                 Self.describe(kind: kind),
                 urls.map(\.path).joined(separator: ", "),
                 pasteboardTypes.joined(separator: ", ")
             )
-            DockDragService.shared.begin(kind: kind, at: location)
+            DockDragService.shared.begin(kind: kind, at: location, in: rootView.layoutService)
             updateSystemDragImageVisibility(in: sender)
             return .copy
         }
         if DockEditModeService.shared.paletteDrag != nil {
             NSLog(
-                "[Docky] drag entered: kind=palette urls=%@ pasteboardTypes=%@",
+                "[Doca] drag entered: kind=palette urls=%@ pasteboardTypes=%@",
                 urls.map(\.path).joined(separator: ", "),
                 pasteboardTypes.joined(separator: ", ")
             )
-            DockDragService.shared.cursorLocation = location
+            DockDragService.shared.updateCursor(location, in: rootView.layoutService)
             updateSystemDragImageVisibility(in: sender)
             return .copy
         }
         NSLog(
-            "[Docky] drag entered: kind=rejected urls=%@ pasteboardTypes=%@",
+            "[Doca] drag entered: kind=rejected urls=%@ pasteboardTypes=%@",
             urls.map(\.path).joined(separator: ", "),
             pasteboardTypes.joined(separator: ", ")
         )
@@ -373,14 +363,14 @@ final class ClickThroughHostingView: NSHostingView<MainWindowView> {
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        let location = convert(sender.draggingLocation, from: nil)
+        let location = location(of: sender)
         if DockDragService.shared.kind != nil {
-            DockDragService.shared.updateCursor(location)
+            DockDragService.shared.updateCursor(location, in: rootView.layoutService)
             updateSystemDragImageVisibility(in: sender)
             return .copy
         }
         if DockEditModeService.shared.paletteDrag != nil {
-            DockDragService.shared.cursorLocation = location
+            DockDragService.shared.updateCursor(location, in: rootView.layoutService)
             updateSystemDragImageVisibility(in: sender)
             return .copy
         }
@@ -398,11 +388,14 @@ final class ClickThroughHostingView: NSHostingView<MainWindowView> {
         DockDragService.shared.destinationIndex = nil
         DockDragService.shared.destinationSection = nil
         DockDragService.shared.documentTargetTileID = nil
+        // A folder that is open already stays open.
+        DockDragService.shared.updateSpringLoadCandidate(nil)
         // Keep paletteDrag alive so re-entry works — the SwiftUI .onDrag-initiated
         // drag is still in flight outside the window, and the palette item can't be
         // recovered from the pasteboard (which only carries the variant ID).
         DockEditModeService.shared.paletteDropDestination = nil
         restoreSystemDragImage()
+        (window as? MainWindow)?.pointerDidMove()
     }
 
     override func draggingEnded(_ sender: any NSDraggingInfo) {
@@ -449,7 +442,7 @@ final class ClickThroughHostingView: NSHostingView<MainWindowView> {
             let destinationIndex = DockDragService.shared.destinationIndex
             let targetTileID = DockDragService.shared.documentTargetTileID
             NSLog(
-                "[Docky] drag drop: kind=%@ destinationIndex=%@ documentTargetTileID=%@",
+                "[Doca] drag drop: kind=%@ destinationIndex=%@ documentTargetTileID=%@",
                 Self.describe(kind: kind),
                 destinationIndex.map(String.init) ?? "nil",
                 targetTileID ?? "nil"
@@ -480,10 +473,7 @@ final class ClickThroughHostingView: NSHostingView<MainWindowView> {
                     return true
                 }
                 guard let index = destinationIndex else { return false }
-                TileStore.shared.insertTrailingItem(
-                    .folder(url: url, displayName: tile.displayName),
-                    at: index
-                )
+                TileStore.shared.insertTrailingFolder(url: url, displayName: tile.displayName, at: index)
                 return true
             case .document(let urls):
                 guard let targetTileID,

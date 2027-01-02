@@ -28,6 +28,7 @@ struct SearchWidgetTileView: View {
     var isExpanded: Bool = false
     var isExpandedPreviewOpen: Bool = false
 
+    @Environment(\.dockLayout) private var dockLayout
     @State private var query: String = ""
     @FocusState private var isFieldFocused: Bool
 
@@ -54,13 +55,19 @@ struct SearchWidgetTileView: View {
             // current key window, it just gates future requests).
             MainWindow.allowsKeyWindow = focused
             DispatchQueue.main.async {
-                guard let window = NSApp.windows.first(where: { $0 is MainWindow }) else { return }
+                guard let window = dockLayout.window else { return }
                 if focused {
                     window.makeKey()
                 } else {
                     window.resignKey()
                 }
             }
+        }
+        .onDisappear {
+            // Nobody reports the lost focus, and the dock stays out for it.
+            guard isFieldFocused else { return }
+            MainWindow.allowsKeyWindow = false
+            dockLayout.window?.resignKey()
         }
     }
 

@@ -34,17 +34,23 @@ final class ProfileService {
 
     private let defaults = UserDefaults.standard
     private let encoder = JSONEncoder()
-    private let decoder = JSONDecoder()
 
     private enum Keys {
         static let profiles = "docky.profiles"
         static let activeProfileID = "docky.activeProfileID"
+        /// A copy of the saved profiles as they were before something in them
+        /// could not be read.
+        static let unreadableProfiles = "docky.profiles.unreadable"
     }
 
     private init() {
-        if let data = defaults.data(forKey: Keys.profiles),
-           let loaded = try? decoder.decode([DockProfile].self, from: data),
-           !loaded.isEmpty {
+        let data = defaults.data(forKey: Keys.profiles)
+        let readable = data.flatMap { JSONDecoder.decodeReadable(DockProfile.self, from: $0) }
+        if let data, readable == nil || readable?.skipped ?? 0 > 0 {
+            // The next save drops what this version cannot read.
+            defaults.set(data, forKey: Keys.unreadableProfiles)
+        }
+        if let loaded = readable?.elements, !loaded.isEmpty {
             self.profiles = loaded
             let storedActive = defaults.string(forKey: Keys.activeProfileID) ?? ""
             self.activeProfileID = loaded.contains(where: { $0.id == storedActive })

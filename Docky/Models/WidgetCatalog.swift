@@ -124,7 +124,17 @@ enum WidgetCatalog {
         genericNowPlaying,
         search,
         photoFrame,
-    ]
+    ] + NativeWidget.allCases.map(nativeRegistration)
+
+    private static func nativeRegistration(for widget: NativeWidget) -> WidgetRegistration {
+        WidgetRegistration(
+            kind: .native(widget),
+            ownerBundleIdentifier: widget.ownerIdentifier,
+            defaultSpan: TileSpan(rawValue: widget.defaultSpanCount) ?? .two,
+            includesInPalette: true,
+            includesInSmartStack: true
+        )
+    }
 
     /// All available widget registrations, built-ins plus any external
     /// bundles that ExternalWidgetLoader has registered. Computed (not

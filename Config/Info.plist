@@ -27,33 +27,29 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Docky needs automation access to control Finder, System Events, and supported apps for file, menu, and window actions.</string>
+	<string>Doca needs automation access to control Finder, System Events, and supported apps for file, menu, and window actions.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Docky uses calendar access to show your next upcoming event in the calendar widget.</string>
+	<string>Doca uses calendar access to show your next upcoming event in the calendar widget.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>Docky uses calendar access to show your next upcoming event in the calendar widget.</string>
+	<string>Doca uses calendar access to show your next upcoming event in the calendar widget.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Docky uses your location to show local weather in the weather widget.</string>
+	<string>Doca uses your location to show local weather in the weather widget.</string>
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
-	<string>Docky uses reminders access to show your open tasks in the reminders widget.</string>
+	<string>Doca uses reminders access to show your open tasks in the reminders widget.</string>
 	<key>NSRemindersUsageDescription</key>
-	<string>Docky uses reminders access to show your open tasks in the reminders widget.</string>
-	<key>SUFeedURL</key>
-	<string>https://getdocky.com/releases/appcast.xml</string>
-	<key>SUPublicEDKey</key>
-	<string>LfZUqraK4HiOj/+9iztgnWzdQTrC1ccmJPp/Fy/aTPc=</string>
+	<string>Doca uses reminders access to show your open tasks in the reminders widget.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>Docky</string>
+			<string>Doca</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>docky</string>
+				<string>doca</string>
 			</array>
 		</dict>
 	</array>
@@ -65,14 +61,14 @@
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>
-			<string>Owner</string>
+			<string>Alternate</string>
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.docky.theme</string>
 			</array>
 		</dict>
 	</array>
-	<key>UTExportedTypeDeclarations</key>
+	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>

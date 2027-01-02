@@ -4,12 +4,13 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 
 struct MinimizedWindowTileView: View {
     let tile: AppWindow
     @Bindable private var preferences = DockyPreferences.shared
-    @ObservedObject private var workspace = WorkspaceService.shared
+    @State private var preview: NSImage?
 
     var body: some View {
         GeometryReader { geo in
@@ -31,6 +32,11 @@ struct MinimizedWindowTileView: View {
         }
         .padding(.horizontal, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onReceive(
+            WorkspaceService.shared.$minimizedWindowPreviews
+                .map { $0[tile.windowIdentifier] }
+                .removeDuplicates(by: ===)
+        ) { preview = $0 }
     }
 
     @ViewBuilder
@@ -39,7 +45,7 @@ struct MinimizedWindowTileView: View {
         let cornerRadius = min(cardSize.width, cardSize.height) * 0.06
 
         ZStack {
-            if let preview = workspace.minimizedWindowPreview(for: tile) {
+            if let preview {
                 Image(nsImage: preview)
                     .resizable()
                     .interpolation(.high)

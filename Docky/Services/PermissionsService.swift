@@ -61,17 +61,17 @@ enum Permission: String, CaseIterable, Identifiable {
     var explanation: String {
         switch self {
         case .userFolders:
-            return "Grant Full Disk Access so Docky can preview recent items from folders pinned to the Dock, including protected locations like Downloads, Documents, and Desktop. No data leaves your Mac."
+            return "Grant Full Disk Access so Doca can preview recent items from folders pinned to the Dock, including protected locations like Downloads, Documents, and Desktop. No data leaves your Mac."
         case .finderAutomation:
-            return "Docky uses Finder automation for reveal-in-Finder, open-folder, and Trash actions. macOS grants this separately from Full Disk Access, and you can request it here without waiting for the first Finder action to fail."
+            return "Doca uses Finder automation for reveal-in-Finder, open-folder, and Trash actions. macOS grants this separately from Full Disk Access, and you can request it here without waiting for the first Finder action to fail."
         case .accessibility:
-            return "Accessibility access lets Docky click menu bar items for curated menuClick actions, inspect app windows for Dock-like reopen behavior and window menus, and restore minimized windows beside the Trash. These actions are slower and more fragile than built-in actions, so Docky requests this only when needed."
+            return "Accessibility access lets Doca click menu bar items for curated menuClick actions, inspect app windows for Dock-like reopen behavior and window menus, and restore minimized windows beside the Trash. These actions are slower and more fragile than built-in actions, so Doca requests this only when needed."
         case .systemEventsAutomation:
-            return "Docky uses System Events automation for curated menuClick actions. Requesting it here lets Docky click supported app menus without waiting for the first action to trigger a macOS prompt. Menu-click actions still require Accessibility too."
+            return "Doca uses System Events automation for curated menuClick actions. Requesting it here lets Doca click supported app menus without waiting for the first action to trigger a macOS prompt. Menu-click actions still require Accessibility too."
         case .screenCapture:
-            return "Grant Screen Recording so Docky can show thumbnail previews for minimized windows. Docky only captures the minimized window itself for its dock tile, and nothing leaves your Mac. macOS may require quitting and reopening Docky after you allow this."
+            return "Grant Screen Recording so Doca can show thumbnail previews for minimized windows. Doca only captures the minimized window itself for its dock tile, and nothing leaves your Mac. macOS may require quitting and reopening Doca after you allow this."
         case .location:
-            return "Grant location access so Docky can show local weather in the Weather widget. Your location is used on-device to fetch the forecast and is not stored by Docky."
+            return "Grant location access so Doca can show local weather in the Weather widget. Your location is used on-device to fetch the forecast and is not stored by Doca."
         case .calendar:
             return "Grant Calendar access so the Calendar widget can show your upcoming events. Events are read on-device and never leave your Mac."
         case .reminders:
@@ -166,9 +166,13 @@ final class PermissionsService: ObservableObject {
     private let initialOnboardingCompletedKey = "docky.initialOnboardingCompleted"
     private let skippedPermissionsKey = "docky.skippedPermissions"
 
+    private var accessCheck: Task<Void, Never>?
+    private var cancellables: Set<AnyCancellable> = []
+
     private init() {
         clearLegacyBookmarks()
         refresh()
+        checkAccessAfterSystemSettings()
     }
 
     // MARK: - Status
@@ -261,6 +265,37 @@ final class PermissionsService: ObservableObject {
     func openSystemSettings(for permission: Permission) {
         guard let url = permission.systemSettingsURL else { return }
         NSWorkspace.shared.open(url)
+        if permission == .accessibility || permission == .screenCapture {
+            waitForAccess(to: permission)
+        }
+    }
+
+    /// macOS doesn't tell an app that its access changed. While the user is
+    /// likely to be changing it, look once a second, for two minutes at most.
+    private func waitForAccess(to permission: Permission) {
+        accessCheck?.cancel()
+        accessCheck = Task { [weak self] in
+            for _ in 0..<120 {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled else { return }
+                self.refreshWindowAccess()
+                if self.status(for: permission) == .granted { return }
+            }
+        }
+    }
+
+    /// Access may also have been given or taken away without Doca asking.
+    private func checkAccessAfterSystemSettings() {
+        let center = NSWorkspace.shared.notificationCenter
+        center.publisher(for: NSWorkspace.didDeactivateApplicationNotification)
+            .merge(with: center.publisher(for: NSWorkspace.didTerminateApplicationNotification))
+            .filter {
+                let app = $0.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                return app?.bundleIdentifier == "com.apple.systempreferences"
+            }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshWindowAccess() }
+            .store(in: &cancellables)
     }
 
     func requestPermission(for permission: Permission) async -> Bool {
@@ -321,7 +356,7 @@ final class PermissionsService: ObservableObject {
     func presentPermissionAlert(for permission: Permission, actionTitle: String) {
         let alert = NSAlert()
         alert.messageText = permission.title + " is required"
-        alert.informativeText = "Allow Docky in Privacy & Security so it can perform \(actionTitle.lowercased())."
+        alert.informativeText = "Allow Doca in Privacy & Security so it can perform \(actionTitle.lowercased())."
         alert.addButton(withTitle: "Open System Settings")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn {
@@ -401,14 +436,23 @@ final class PermissionsService: ObservableObject {
         }
     }
 
+    /// What Doca needs to follow and show windows.
+    private func refreshWindowAccess() {
+        refreshAccessibility()
+        refreshScreenCapture()
+    }
+
     private func refreshAccessibility() {
         let granted = AXIsProcessTrusted()
+        // Publishing the same status again would redraw whoever shows it.
+        guard accessibility != (granted ? .granted : .denied) else { return }
         accessibility = granted ? .granted : .denied
         accessibilityGrantMethod = granted ? .accessibility : nil
     }
 
     private func refreshScreenCapture() {
         let granted = CGPreflightScreenCaptureAccess()
+        guard screenCapture != (granted ? .granted : .denied) else { return }
         screenCapture = granted ? .granted : .denied
         screenCaptureGrantMethod = granted ? .screenCapture : nil
     }

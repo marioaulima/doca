@@ -201,14 +201,14 @@ final class AppleScriptService {
             PermissionsService.shared.updateFinderAutomation(status: .denied)
             presentAlert(
                 title: "Finder automation wasn’t allowed",
-                body: "Allow Docky to control Finder in Privacy & Security > Automation, or use the Automation (Finder) row in Docky Settings to request access again."
+                body: "Allow Doca to control Finder in Privacy & Security > Automation, or use the Automation (Finder) row in Doca Settings to request access again."
             )
         case .accessibilityDenied:
             PermissionsService.shared.presentPermissionAlert(for: .accessibility, actionTitle: "Finder action")
         case .compilationFailed:
             presentAlert(
                 title: "Finder action failed",
-                body: "Docky couldn't prepare the AppleScript needed for this Finder action."
+                body: "Doca couldn't prepare the AppleScript needed for this Finder action."
             )
         case .executionFailed(let message):
             presentAlert(
@@ -262,7 +262,7 @@ final class AppleScriptService {
         case .compilationFailed:
             presentAlert(
                 title: "Script action failed",
-                body: "Docky couldn't prepare the AppleScript needed for \(actionTitle.lowercased())."
+                body: "Doca couldn't prepare the AppleScript needed for \(actionTitle.lowercased())."
             )
         case .executionFailed(let message):
             presentAlert(
@@ -317,13 +317,13 @@ final class AppleScriptService {
         let appName = displayName(for: targetApp)
         if includesSystemEvents {
             alert.informativeText = String(
-                format: String(localized: "Allow Docky to control System Events and %1$@ in Privacy & Security > Automation, then try %2$@ again."),
+                format: String(localized: "Allow Doca to control System Events and %1$@ in Privacy & Security > Automation, then try %2$@ again."),
                 appName,
                 actionTitle.lowercased()
             )
         } else {
             alert.informativeText = String(
-                format: String(localized: "Allow Docky to control %1$@ in Privacy & Security > Automation, then try %2$@ again."),
+                format: String(localized: "Allow Doca to control %1$@ in Privacy & Security > Automation, then try %2$@ again."),
                 appName,
                 actionTitle.lowercased()
             )
@@ -342,14 +342,14 @@ final class AppleScriptService {
             PermissionsService.shared.updateSystemEventsAutomation(status: .denied)
             presentAlert(
                 title: "System Events automation wasn’t allowed",
-                body: "Allow Docky to control System Events in Privacy & Security > Automation, or use the Automation (System Events) row in Docky Settings to request access again."
+                body: "Allow Doca to control System Events in Privacy & Security > Automation, or use the Automation (System Events) row in Doca Settings to request access again."
             )
         case .accessibilityDenied:
             PermissionsService.shared.presentPermissionAlert(for: .accessibility, actionTitle: "Request System Events Access")
         case .compilationFailed:
             presentAlert(
                 title: "System Events action failed",
-                body: "Docky couldn't prepare the AppleScript needed to request System Events automation."
+                body: "Doca couldn't prepare the AppleScript needed to request System Events automation."
             )
         case .executionFailed(let message):
             presentAlert(
@@ -475,6 +475,13 @@ private extension AppleScriptService {
         \(activationScript)tell application id "com.apple.systemevents"
             tell application process "\(processName.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))"
                 set menuPath to {\(quotedPath)}
+                -- Some apps make their menus a while after they have launched.
+                repeat 50 times
+                    try
+                        if (count of menu bar items of menu bar 1) > 2 then exit repeat
+                    end try
+                    delay 0.1
+                end repeat
                 set currentMenuBar to menu bar 1
                 set currentElement to missing value
                 repeat with itemIndex from 1 to count of menuPath

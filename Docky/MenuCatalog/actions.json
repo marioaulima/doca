@@ -180,6 +180,7 @@
           "path": ["Product", "Run"],
           "destructive": false,
           "requiresFrontmost": true,
+          "needsWindow": true,
           "holdOption": false,
           "symbol": "play.fill",
           "when": { "bundleIdentifierEquals": "com.apple.dt.Xcode" }
@@ -195,6 +196,7 @@
           "path": ["Product", "Test"],
           "destructive": false,
           "requiresFrontmost": true,
+          "needsWindow": true,
           "holdOption": false,
           "symbol": "checkmark.diamond",
           "when": { "bundleIdentifierEquals": "com.apple.dt.Xcode" }
@@ -210,6 +212,7 @@
           "path": ["Product", "Profile"],
           "destructive": false,
           "requiresFrontmost": true,
+          "needsWindow": true,
           "holdOption": false,
           "symbol": "speedometer",
           "when": { "bundleIdentifierEquals": "com.apple.dt.Xcode" }
@@ -225,6 +228,7 @@
           "path": ["Product", "Analyze"],
           "destructive": false,
           "requiresFrontmost": true,
+          "needsWindow": true,
           "holdOption": false,
           "symbol": "stethoscope",
           "when": { "bundleIdentifierEquals": "com.apple.dt.Xcode" }
@@ -240,6 +244,7 @@
           "path": ["Product", "Clean Build Folder"],
           "destructive": false,
           "requiresFrontmost": true,
+          "needsWindow": true,
           "holdOption": false,
           "symbol": "trash",
           "when": { "bundleIdentifierEquals": "com.apple.dt.Xcode" }

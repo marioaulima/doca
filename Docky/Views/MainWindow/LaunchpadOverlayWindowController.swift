@@ -67,12 +67,13 @@ final class LaunchpadOverlayWindowController: NSWindowController {
     }
 
     private func observeMainWindow() {
-        NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: mainWindow)
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didResizeNotification, object: mainWindow))
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification, object: mainWindow))
-            .receive(on: DispatchQueue.main)
+        MainWindow.geometryChanges
+            .filter { [weak self] in $0 === self?.mainWindow }
             .sink { [weak self] _ in
-                self?.updateFrame()
+                // Presenting places it. Until then, following every step of
+                // the dock's slide would only slow the slide down.
+                guard let self, self.window?.isVisible == true else { return }
+                self.updateFrame()
             }
             .store(in: &cancellables)
     }
@@ -80,6 +81,10 @@ final class LaunchpadOverlayWindowController: NSWindowController {
     private func presentOverlay() {
         guard let window else { return }
 
+        if let dock = DockWindowsCoordinator.shared.activeDock, dock !== mainWindow {
+            endMainWindowInteraction()
+            mainWindow = dock
+        }
         anchoredScreen = screenForCursor()
         updateWallpaper(for: anchoredScreen)
         updateFrame()
@@ -163,6 +168,7 @@ final class LaunchpadOverlayWindowController: NSWindowController {
             ?? NSScreen.main?.frame
             ?? .zero
         guard !screenFrame.isEmpty else { return }
+        guard window.frame != screenFrame else { return }
         window.setFrame(screenFrame, display: window.isVisible)
     }
 
@@ -904,7 +910,7 @@ private struct LaunchpadOverlayView: View {
     @ViewBuilder
     private func appContextMenu(for app: AppTile) -> some View {
         let isPinned = TileStore.shared.isPinned(bundleIdentifier: app.bundleIdentifier)
-        Button(isPinned ? "Remove from Docky" : "Add to Docky") {
+        Button(isPinned ? "Remove from Doca" : "Add to Doca") {
             _ = TileStore.shared.setPinnedApp(
                 bundleIdentifier: app.bundleIdentifier,
                 pinned: !isPinned
@@ -2034,7 +2040,7 @@ private struct ExpandedFolderOverlay: View {
                     )
                     .contextMenu {
                         let isPinned = TileStore.shared.isPinned(bundleIdentifier: app.bundleIdentifier)
-                        Button(isPinned ? "Remove from Docky" : "Add to Docky") {
+                        Button(isPinned ? "Remove from Doca" : "Add to Doca") {
                             _ = TileStore.shared.setPinnedApp(
                                 bundleIdentifier: app.bundleIdentifier,
                                 pinned: !isPinned

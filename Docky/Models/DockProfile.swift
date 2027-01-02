@@ -56,10 +56,10 @@ struct DockProfile: Codable, Equatable, Identifiable {
         name = try container.decode(String.self, forKey: .name)
         symbolName = try container.decode(String.self, forKey: .symbolName)
         dateCreated = try container.decode(Date.self, forKey: .dateCreated)
-        pinnedItems = try container.decode([PinnedTileItem].self, forKey: .pinnedItems)
-        trailingItems = try container.decode([TrailingTileItem].self, forKey: .trailingItems)
-        widgetPlacements = try container.decode([WidgetPlacement].self, forKey: .widgetPlacements)
-        appWidgetDisplays = try container.decode([AppWidgetDisplay].self, forKey: .appWidgetDisplays)
+        pinnedItems = try container.decode(LossyArray<PinnedTileItem>.self, forKey: .pinnedItems).elements
+        trailingItems = try container.decode(LossyArray<TrailingTileItem>.self, forKey: .trailingItems).elements
+        widgetPlacements = try container.decode(LossyArray<WidgetPlacement>.self, forKey: .widgetPlacements).elements
+        appWidgetDisplays = try container.decode(LossyArray<AppWidgetDisplay>.self, forKey: .appWidgetDisplays).elements
         hiddenAppBundleIdentifiers = try container.decode([String].self, forKey: .hiddenAppBundleIdentifiers)
         triggers = try container.decodeIfPresent([ProfileTrigger].self, forKey: .triggers) ?? []
     }

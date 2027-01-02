@@ -16,7 +16,7 @@ import UniformTypeIdentifiers
 struct WidgetsSettingsView: View {
     @Bindable private var prefs = DockyPreferences.shared
     @State private var entries: [WidgetEntry] = []
-    @State private var marketplaceState: MarketplaceState = .loading
+    @State private var marketplaceState: MarketplaceState = .notLoaded
     @State private var hasPendingChanges = false
     @State private var bundleURLPendingDeletion: URL?
     @State private var installErrorMessage: String?
@@ -30,7 +30,6 @@ struct WidgetsSettingsView: View {
         .navigationTitle("Widget Store")
         .onAppear {
             refresh()
-            loadMarketplace()
         }
         .confirmationDialog(
             "Delete this widget?",
@@ -45,7 +44,7 @@ struct WidgetsSettingsView: View {
                 bundleURLPendingDeletion = nil
             }
         } message: { url in
-            Text("\(url.lastPathComponent) will be removed from disk. It will keep running until you restart Docky.")
+            Text("\(url.lastPathComponent) will be removed from disk. It will keep running until you restart Doca.")
         }
         .alert(
             "Could not install widget",
@@ -67,14 +66,14 @@ struct WidgetsSettingsView: View {
                         .foregroundStyle(.tint)
                         .font(.title3)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Restart Docky to apply changes")
+                        Text("Restart Doca to apply changes")
                             .font(.callout.weight(.medium))
                         Text("Widget bundles are loaded once per launch. New installs and removals take effect after a restart.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 12)
-                    Button("Quit Docky") {
+                    Button("Quit Doca") {
                         NSApp.terminate(nil)
                     }
                 }
@@ -83,7 +82,7 @@ struct WidgetsSettingsView: View {
 
         Section("Security") {
             Toggle("Allow installing widgets from links", isOn: $prefs.allowsWidgetLinkInstalls)
-            Text("Links like `docky://install-widget` let a web page install a widget. Off by default. Widgets are native plugins that run inside Docky with the same access Docky has — Accessibility, Automation, files, and more — and Docky doesn't sandbox or verify them, so only install widgets you trust. Installing a `.dockywidget` file yourself always works.")
+            Text("Links like `doca://install-widget` let a web page install a widget. Off by default. Widgets are native plugins that run inside Doca with the same access Doca has — Accessibility, Automation, files, and more — and Doca doesn't sandbox or verify them, so only install widgets you trust. Installing a `.dockywidget` file yourself always works.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -139,6 +138,14 @@ struct WidgetsSettingsView: View {
     @ViewBuilder
     private var marketplaceSection: some View {
         switch marketplaceState {
+        case .notLoaded:
+            // Docky's author runs the site, so nothing is sent there unasked.
+            LabeledContent {
+                Button("Show Widgets") { loadMarketplace() }
+            } label: {
+                Text("Browse Docky's widget store")
+                Text("Connects to getdocky.com. Its widgets are made by other people and run inside Doca.")
+            }
         case .loading:
             HStack {
                 ProgressView()
@@ -398,7 +405,7 @@ struct WidgetsSettingsView: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.treatsFilePackagesAsDirectories = false
-        panel.allowedContentTypes = [UTType(exportedAs: "com.docky.widget")]
+        panel.allowedContentTypes = [UTType(importedAs: "com.docky.widget")]
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
@@ -505,6 +512,7 @@ private struct WidgetEntry: Identifiable {
 }
 
 private enum MarketplaceState {
+    case notLoaded
     case loading
     case loaded([MarketplaceWidget])
     case failed(String)

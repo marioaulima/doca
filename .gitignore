@@ -10,3 +10,7 @@ DerivedData/
 # Python
 __pycache__/
 *.pyc
+
+# Swift package used for core tests
+.build/
+.swiftpm/

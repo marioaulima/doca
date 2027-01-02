@@ -7,6 +7,8 @@ import SwiftUI
 
 private enum SettingsPane: String, CaseIterable, Identifiable {
     case profiles
+    case dockStyle
+    case dockLayout
     case appearanceGeneral
     case appearanceIndicators
     case appearanceTileLayout
@@ -38,6 +40,8 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .profiles: "Profiles"
+        case .dockStyle: "Dock Style"
+        case .dockLayout: "Layout"
         case .appearanceGeneral: "General"
         case .appearanceIndicators: "Indicators"
         case .appearanceTileLayout: "Tile Layout"
@@ -69,6 +73,8 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     var symbolName: String {
         switch self {
         case .profiles: "person.crop.rectangle.stack"
+        case .dockStyle: "sparkles.rectangle.stack"
+        case .dockLayout: "macwindow.on.rectangle"
         case .appearanceGeneral: "slider.horizontal.3"
         case .appearanceIndicators: "circle.bottomhalf.filled"
         case .appearanceTileLayout: "square.grid.3x3"
@@ -100,6 +106,8 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     var tileColor: Color {
         switch self {
         case .profiles: .indigo
+        case .dockStyle: .blue
+        case .dockLayout: .teal
         case .appearanceGeneral: .teal
         case .appearanceIndicators: .green
         case .appearanceTileLayout: .orange
@@ -137,6 +145,7 @@ private struct SettingsSection: Identifiable {
 }
 
 private let settingsSections: [SettingsSection] = [
+    SettingsSection(id: "dock", title: "Dock", panes: [.dockStyle, .dockLayout]),
     SettingsSection(id: "profiles", title: "Profiles", panes: [.profiles]),
     SettingsSection(id: "appearance", title: "Appearance", panes: [
         .appearanceThemes,
@@ -167,9 +176,8 @@ private let settingsSections: [SettingsSection] = [
     SettingsSection(id: "system", title: "System", panes: [
         .behaviorLaunch,
         .behaviorSystemDock,
-        .permissions,
-        .updates
-    ]),
+        .permissions
+    ] + (AppUpdateService.isConfigured ? [.updates] : [])),
     SettingsSection(id: "support", title: "Support", panes: [
         .feedback
     ])
@@ -344,6 +352,10 @@ private struct SettingsDetailView: View {
         switch pane {
         case .profiles:
             ProfilesSettingsView()
+        case .dockStyle:
+            DockStyleSettingsView()
+        case .dockLayout:
+            DockLayoutSettingsView()
         case .appearanceGeneral:
             AppearanceSettingsView(subsection: .general)
         case .appearanceIndicators:

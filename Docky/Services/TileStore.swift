@@ -12,12 +12,9 @@
 
 import AppKit
 import Combine
-import os.log
 
 final class TileStore: ObservableObject {
     static let shared = TileStore()
-
-    private static let logger = Logger(subsystem: "gt.quintero.Docky", category: "TileStore")
 
     @Published private(set) var tiles: [Tile] = []
 
@@ -127,7 +124,11 @@ final class TileStore: ObservableObject {
             self?.rebuildTiles()
         }
         .store(in: &cancellables)
+        // Only which apps have media changes the list. Playback position and
+        // artwork arrive all the time while something plays.
         mediaPlayback.$statesByBundleIdentifier
+            .map { $0.mapValues(\.hasContent) }
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.refreshPinnedTilesFromPreferences()
@@ -217,6 +218,12 @@ final class TileStore: ObservableObject {
         trailingTiles.contains { $0.id == tileID }
     }
 
+    /// Whether the tile is a folder of apps, by what is saved: a folder whose
+    /// other apps are hidden or missing is drawn as the app that is left.
+    func isAppFolder(tileID: String) -> Bool {
+        preferences.pinnedItems.contains { $0.kind == .appFolder && Self.pinnedTileID(for: $0) == tileID }
+    }
+
     func isPinned(bundleIdentifier: String) -> Bool {
         preferences.pinnedItems.contains {
             ($0.kind == .app && $0.bundleIdentifier == bundleIdentifier)
@@ -240,6 +247,7 @@ final class TileStore: ObservableObject {
             return false
         }
 
+        if pinned { liftOutOfFolder(bundleIdentifier: bundleIdentifier) }
         var pinnedItems = preferences.pinnedItems
 
         if pinned {
@@ -249,7 +257,12 @@ final class TileStore: ObservableObject {
             pinnedItems.append(.app(bundleIdentifier: bundleIdentifier))
         } else {
             guard pinnedItems.contains(where: { $0.kind == .app && $0.bundleIdentifier == bundleIdentifier }) else {
-                return false
+                // It may still be a tile of its own: a folder drawn as this app.
+                guard let tile = pinnedTiles.first(where: { self.bundleIdentifier(of: $0) == bundleIdentifier }) else {
+                    return false
+                }
+                removePinnedItem(tileID: tile.id)
+                return true
             }
             pinnedItems.removeAll { $0.kind == .app && $0.bundleIdentifier == bundleIdentifier }
         }
@@ -260,30 +273,26 @@ final class TileStore: ObservableObject {
         return true
     }
 
+    /// An app with a tile of its own is not in a folder as well.
+    private func liftOutOfFolder(bundleIdentifier: String) {
+        guard let folderItem = preferences.pinnedItems.first(where: {
+            $0.kind == .appFolder && $0.folderBundleIdentifiers.contains(bundleIdentifier)
+        }) else { return }
+        removeAppFromFolder(tileID: Self.pinnedTileID(for: folderItem), bundleIdentifier: bundleIdentifier)
+    }
+
+    /// The saved tiles the dock shows now, in order.
+    private var shownPinnedTileIDs: [String] { tiles.map(\.id).filter(isPinnedReorderable) }
+    private var shownTrailingTileIDs: [String] { tiles.map(\.id).filter(isTrailingReorderable) }
+
+    /// - Parameter ids: The pinned tiles the dock shows, in their new order.
     func setPinnedTileOrder(ids: [String]) {
-        TileStore.logger.info("setPinnedTileOrder called with ids.count=\(ids.count) pinnedTiles.count=\(self.pinnedTiles.count)")
-        guard ids.count == pinnedTiles.count else {
-            TileStore.logger.warning("setPinnedTileOrder early return: count mismatch ids=\(ids.count) pinnedTiles=\(self.pinnedTiles.count)")
-            return
+        preferences.pinnedItems = SavedTileOrder.reordered(preferences.pinnedItems, shown: ids) {
+            Self.pinnedTileID(for: $0)
         }
-
-        let tilesByID = Dictionary(uniqueKeysWithValues: pinnedTiles.map { ($0.id, $0) })
-        let reorderedTiles = ids.compactMap { tilesByID[$0] }
-        guard reorderedTiles.count == pinnedTiles.count else {
-            TileStore.logger.warning("setPinnedTileOrder: reorderedTiles count mismatch: \(reorderedTiles.count) vs \(self.pinnedTiles.count)")
-            return
-        }
-
-        let allItemIDs = preferences.pinnedItems.map { Self.pinnedTileID(for: $0) }
-        let idsSet = Set(ids)
-        let filteredItems = preferences.pinnedItems.filter { idsSet.contains(Self.pinnedTileID(for: $0)) }
-
-        let itemsByID = Dictionary(uniqueKeysWithValues: filteredItems.map { (Self.pinnedTileID(for: $0), $0) })
-        let reorderedItems = ids.compactMap { itemsByID[$0] }
-
-        TileStore.logger.info("setPinnedTileOrder: applying reorder, reorderedItems count=\(reorderedItems.count)")
-        pinnedTiles = reorderedTiles
-        preferences.pinnedItems = reorderedItems
+        // Not read from the saved list again: finding every app takes several
+        // milliseconds, just when the icon starts to land.
+        pinnedTiles = SavedTileOrder.reordered(pinnedTiles, shown: ids, id: \.id)
         rebuildTiles()
     }
 
@@ -406,6 +415,8 @@ final class TileStore: ObservableObject {
         // gesture, so reverse a prior "Hide in Docky" if one is in effect.
         if preferences.isAppHiddenInDocky(bundleIdentifier: bundleIdentifier) {
             preferences.setAppHiddenInDocky(bundleIdentifier: bundleIdentifier, isHidden: false)
+            refreshPinnedTilesFromPreferences()
+            rebuildTiles()
         }
 
         // If the app currently lives inside a pinned app folder, lift it
@@ -413,14 +424,7 @@ final class TileStore: ObservableObject {
         // tile. Without this `isPinned` returns true (via folder
         // membership) but no top-level `.app` tile exists, and pinApp
         // bails out, the drop snaps back to Finder.
-        if let folderItem = preferences.pinnedItems.first(where: {
-            $0.kind == .appFolder && $0.folderBundleIdentifiers.contains(bundleIdentifier)
-        }) {
-            removeAppFromFolder(
-                tileID: Self.pinnedTileID(for: folderItem),
-                bundleIdentifier: bundleIdentifier
-            )
-        }
+        liftOutOfFolder(bundleIdentifier: bundleIdentifier)
 
         if !isPinned(bundleIdentifier: bundleIdentifier) {
             guard setPinnedApp(bundleIdentifier: bundleIdentifier, pinned: true) else {
@@ -432,11 +436,7 @@ final class TileStore: ObservableObject {
             return false
         }
 
-        var reorderedIDs = pinnedTiles.map(\.id)
-        reorderedIDs.removeAll { $0 == pinnedTile.id }
-        let clampedDestinationIndex = min(max(destinationIndex, 0), reorderedIDs.count)
-        reorderedIDs.insert(pinnedTile.id, at: clampedDestinationIndex)
-        setPinnedTileOrder(ids: reorderedIDs)
+        setPinnedTileOrder(ids: Self.moving(pinnedTile.id, to: destinationIndex, in: shownPinnedTileIDs))
         return true
     }
 
@@ -774,6 +774,15 @@ final class TileStore: ObservableObject {
             expandedInlineAppFolderIDs.insert(folderID)
         }
 
+        // The list itself stays the same, only how the folder is drawn changes.
+        objectWillChange.send()
+        rebuildTiles()
+    }
+
+    /// Takes away a closed app that "recent apps" keeps in the dock.
+    func removeRecentApp(bundleIdentifier: String) {
+        guard !WorkspaceService.shared.isRunning(bundleIdentifier: bundleIdentifier) else { return }
+        displayedRunning.removeAll { $0.bundleIdentifier == bundleIdentifier }
         rebuildTiles()
     }
 
@@ -915,11 +924,13 @@ final class TileStore: ObservableObject {
         insertPinnedItem(item, at: destinationIndex)
     }
 
+    /// - Parameter destinationIndex: Counted among the pinned tiles the dock
+    ///   shows.
     func insertPinnedItem(_ item: PinnedTileItem, at destinationIndex: Int) {
-
         var pinnedItems = preferences.pinnedItems
-        let clampedDestinationIndex = min(max(destinationIndex, 0), pinnedItems.count)
-        pinnedItems.insert(item, at: clampedDestinationIndex)
+        pinnedItems.insert(item, at: SavedTileOrder.insertionIndex(
+            destinationIndex, in: pinnedItems.map { Self.pinnedTileID(for: $0) }, shown: shownPinnedTileIDs
+        ))
         preferences.pinnedItems = pinnedItems
         refreshPinnedTilesFromPreferences()
         rebuildTiles()
@@ -946,31 +957,49 @@ final class TileStore: ObservableObject {
         }
     }
 
+    /// - Parameter ids: The trailing tiles the dock shows, in their new order.
     func setTrailingTileOrder(ids: [String]) {
-        guard ids.count == trailingTiles.count else {
-            return
+        preferences.trailingItems = SavedTileOrder.reordered(trailingItemsWithTrash, shown: ids) {
+            Self.trailingTileID(for: $0)
         }
-
-        let itemsByID = Dictionary(uniqueKeysWithValues: preferences.trailingItems.map { (Self.trailingTileID(for: $0), $0) })
-        let reorderedItems = ids.compactMap { itemsByID[$0] }
-        guard reorderedItems.count == preferences.trailingItems.count else {
-            return
-        }
-
-        preferences.trailingItems = reorderedItems
         refreshTrailingTilesFromPreferences()
         rebuildTiles()
     }
 
+    /// - Parameter destinationIndex: Counted among the trailing tiles the dock
+    ///   shows.
     func insertTrailingItem(_ item: TrailingTileItem, at destinationIndex: Int) {
-        var trailingItems = preferences.trailingItems
+        var trailingItems = trailingItemsWithTrash
         logTrailingItems("Before insertTrailingItem")
-        let clampedDestinationIndex = min(max(destinationIndex, 0), trailingItems.count)
-        trailingItems.insert(item, at: clampedDestinationIndex)
+        trailingItems.insert(item, at: SavedTileOrder.insertionIndex(
+            destinationIndex, in: trailingItems.map { Self.trailingTileID(for: $0) }, shown: shownTrailingTileIDs
+        ))
         preferences.trailingItems = trailingItems
         logTrailingItems("After insertTrailingItem")
         refreshTrailingTilesFromPreferences()
         rebuildTiles()
+    }
+
+    /// Adds the folder, or moves the tile it already has.
+    func insertTrailingFolder(url: URL, displayName: String, at destinationIndex: Int) {
+        guard let tileID = trailingFolderTileID(for: url) else {
+            insertTrailingItem(.folder(url: url, displayName: displayName), at: destinationIndex)
+            return
+        }
+        setTrailingTileOrder(ids: Self.moving(tileID, to: destinationIndex, in: shownTrailingTileIDs))
+    }
+
+    func trailingFolderTileID(for url: URL) -> String? {
+        preferences.trailingItems
+            .first { matchesFolderItem($0, tileID: "", normalizedFolderURL: url.standardizedFileURL) }
+            .map { Self.trailingTileID(for: $0) }
+    }
+
+    /// - Parameter index: Counted without the tile that moves.
+    private static func moving(_ tileID: String, to index: Int, in ids: [String]) -> [String] {
+        var ids = ids.filter { $0 != tileID }
+        ids.insert(tileID, at: min(max(index, 0), ids.count))
+        return ids
     }
 
     func makePinnedItem(from tile: Tile) -> PinnedTileItem? {
@@ -995,7 +1024,8 @@ final class TileStore: ObservableObject {
                     widgetKind: widgetKind,
                     widgetOwnerBundleIdentifier: ownerBundleIdentifier,
                     widgetSpan: item.widgetSpan,
-                    hiddenWidgetOwnerBundleIdentifiers: []
+                    hiddenWidgetOwnerBundleIdentifiers: [],
+                    widgetSettings: item.widgetSettings
                 )
             case .smartStack:
                 return PinnedTileItem(
@@ -1085,7 +1115,8 @@ final class TileStore: ObservableObject {
                     widgetKind: widgetKind,
                     widgetOwnerBundleIdentifier: ownerBundleIdentifier,
                     widgetSpan: item.widgetSpan,
-                    hiddenWidgetOwnerBundleIdentifiers: []
+                    hiddenWidgetOwnerBundleIdentifiers: [],
+                    widgetSettings: item.widgetSettings
                 )
             case .smartStack:
                 return TrailingTileItem(
@@ -1628,7 +1659,15 @@ final class TileStore: ObservableObject {
         return folder.url.standardizedFileURL == normalizedFolderURL
     }
 
+    /// A folder that is drawn as the one app it has left to show loses only
+    /// that app. Nobody saw the others, or chose to remove them.
     func removePinnedItem(tileID: String) {
+        if isAppFolder(tileID: tileID),
+           let shownApp = pinnedTiles.first(where: { $0.id == tileID }).flatMap(bundleIdentifier(of:)) {
+            removeAppFromFolder(tileID: tileID, bundleIdentifier: shownApp)
+            return
+        }
+
         var pinnedItems = preferences.pinnedItems
         let originalCount = pinnedItems.count
         pinnedItems.removeAll { Self.pinnedTileID(for: $0) == tileID }
@@ -1899,13 +1938,15 @@ final class TileStore: ObservableObject {
         }
     }
 
-    private func refreshTrailingTilesFromPreferences() {
-        var visibleItems = preferences.trailingItems
-        if !visibleItems.contains(where: { $0.kind == .trash }) {
-            visibleItems.append(.trash())
-        }
+    /// The dock always has a Trash, but a new profile does not save one. It has
+    /// to be saved before anything can move past it.
+    private var trailingItemsWithTrash: [TrailingTileItem] {
+        let items = preferences.trailingItems
+        return items.contains { $0.kind == .trash } ? items : items + [.trash()]
+    }
 
-        trailingTiles = visibleItems.compactMap(trailingTile(for:))
+    private func refreshTrailingTilesFromPreferences() {
+        trailingTiles = trailingItemsWithTrash.compactMap(trailingTile(for:))
     }
 
     private func suggestAppFolderNameIfNeeded(folderID: String, expectedDisplayName: String, apps: [AppTile]) {
@@ -2241,7 +2282,9 @@ final class TileStore: ObservableObject {
         result.append(Tile(id: "divider:trailing", content: .divider))
         let trailing = trailingTiles(withInsertedMinimizedWindows: minimizedWindowTiles)
         result.append(contentsOf: hidesTrash ? trailing.filter { !Self.isTrash($0) } : trailing)
-        tiles = result.map(applyingAppWidgetDisplay(to:))
+        let rebuilt = result.map(applyingAppWidgetDisplay(to:))
+        // Publishing an equal list would redraw the whole dock for nothing.
+        if rebuilt != tiles { tiles = rebuilt }
     }
 
     /// Inserts every `layout.insertions` entry the active theme defines
@@ -2448,7 +2491,7 @@ final class TileStore: ObservableObject {
             mediaPlayback.state(for: display.bundleIdentifier)?.hasContent == true
         case .calendar, .calendarDate, .reminders, .batteries, .systemStatus, .weather, .search, .photoFrame:
             true
-        case .external:
+        case .external, .native:
             true
         }
     }

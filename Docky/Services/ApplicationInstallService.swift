@@ -30,8 +30,8 @@ final class ApplicationInstallService {
         }
 
         let alert = NSAlert()
-        alert.messageText = String(localized: "Move Docky to Applications?")
-        alert.informativeText = String(localized: "Docky works best from the Applications folder. Moving it there avoids running from a disk image or temporary location and makes features like Open at Login reliable.")
+        alert.messageText = String(localized: "Move Doca to Applications?")
+        alert.informativeText = String(localized: "Doca works best from the Applications folder. Moving it there avoids running from a disk image or temporary location and makes features like Open at Login reliable.")
         alert.addButton(withTitle: String(localized: "Move to Applications"))
         alert.addButton(withTitle: String(localized: "Not Now"))
 
@@ -67,7 +67,7 @@ final class ApplicationInstallService {
         let sourceURL = Bundle.main.bundleURL.standardizedFileURL
 
         guard let destinationDirectory = preferredApplicationsDirectory() else {
-            presentMoveFailureAlert(message: "Docky could not find a writable Applications folder.")
+            presentMoveFailureAlert(message: "Doca could not find a writable Applications folder.")
             return false
         }
 
@@ -78,7 +78,6 @@ final class ApplicationInstallService {
             try fileManager.copyItem(at: sourceURL, to: destinationURL)
             clearPromptDeferral()
             relaunchMovedApp(at: destinationURL)
-            NSApp.terminate(nil)
             return true
         } catch {
             presentMoveFailureAlert(message: error.localizedDescription)
@@ -111,8 +110,8 @@ final class ApplicationInstallService {
         }
 
         let alert = NSAlert()
-        alert.messageText = String(localized: "Replace existing Docky in Applications?")
-        alert.informativeText = String(localized: "An existing copy of Docky is already in Applications. Replacing it will keep the newer copy you just opened.")
+        alert.messageText = String(localized: "Replace existing Doca in Applications?")
+        alert.informativeText = String(localized: "An existing copy of Doca is already in Applications. Replacing it will keep the newer copy you just opened.")
         alert.addButton(withTitle: String(localized: "Replace"))
         alert.addButton(withTitle: String(localized: "Cancel"))
 
@@ -127,16 +126,23 @@ final class ApplicationInstallService {
     private func relaunchMovedApp(at destinationURL: URL) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
+        // Both copies share a bundle identifier, so without this macOS hands
+        // the request back to the copy that is about to quit.
+        configuration.createsNewApplicationInstance = true
         NSWorkspace.shared.openApplication(at: destinationURL, configuration: configuration) { _, error in
-            if let error {
-                NSLog("[Docky] Failed to relaunch moved app: \(error.localizedDescription)")
+            // Quitting before the launch is done would cancel it.
+            DispatchQueue.main.async {
+                if let error {
+                    NSLog("[Docky] Failed to relaunch moved app: \(error.localizedDescription)")
+                }
+                NSApp.terminate(nil)
             }
         }
     }
 
     private func presentMoveFailureAlert(message: String) {
         let alert = NSAlert()
-        alert.messageText = String(localized: "Docky could not move to Applications")
+        alert.messageText = String(localized: "Doca could not move to Applications")
         alert.informativeText = message
         alert.runModal()
     }

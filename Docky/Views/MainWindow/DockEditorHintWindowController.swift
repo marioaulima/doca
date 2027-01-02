@@ -16,7 +16,6 @@ final class DockEditorHintWindowController: NSWindowController {
     private let chipGap: CGFloat = 10
     private let initialDelay: TimeInterval = 1.2
     private let preferences = DockyPreferences.shared
-    private let dockSettings = DockSettingsService.shared
     private let editMode = DockEditModeService.shared
     private let hostingController: NSHostingController<DockEditorHintChipView>
 
@@ -70,12 +69,13 @@ final class DockEditorHintWindowController: NSWindowController {
     }
 
     private func observeMainWindow() {
-        NotificationCenter.default.publisher(for: NSWindow.didMoveNotification, object: mainWindow)
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didResizeNotification, object: mainWindow))
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification, object: mainWindow))
-            .receive(on: DispatchQueue.main)
+        MainWindow.geometryChanges
+            .filter { [weak self] in $0 === self?.mainWindow }
             .sink { [weak self] _ in
-                self?.updateFrame()
+                // Presenting places it. Until then, following every step of
+                // the dock's slide would only slow the slide down.
+                guard let self, self.isInterruptingMainWindow else { return }
+                self.updateFrame()
             }
             .store(in: &cancellables)
     }
@@ -110,6 +110,8 @@ final class DockEditorHintWindowController: NSWindowController {
 
         guard !preferences.hasSeenDockEditorHint else { return }
         guard !editMode.isActive else { return }
+        // Shown once, so there is never a hold on another dock to give back.
+        mainWindow = DockWindowsCoordinator.shared.activeDock ?? mainWindow
         guard let window, let mainWindow, mainWindow.isVisible else { return }
 
         preferences.hasSeenDockEditorHint = true
@@ -143,29 +145,29 @@ final class DockEditorHintWindowController: NSWindowController {
         let frameSize = NSSize(width: max(contentSize.width, 300), height: max(contentSize.height, 44))
         let screenVisibleFrame = mainWindow.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
         guard !screenVisibleFrame.isEmpty else { return }
-        let position = preferences.windowPosition.resolved(systemOrientation: dockSettings.orientation)
+        let dockFrame = mainWindow.companionFrame
 
         let origin: CGPoint
-        switch position {
+        switch mainWindow.position {
         case .top:
             origin = CGPoint(
-                x: mainWindow.frame.midX - frameSize.width / 2,
-                y: mainWindow.frame.minY - frameSize.height - chipGap
+                x: dockFrame.midX - frameSize.width / 2,
+                y: dockFrame.minY - frameSize.height - chipGap
             )
         case .left:
             origin = CGPoint(
-                x: mainWindow.frame.maxX + chipGap,
-                y: mainWindow.frame.midY - frameSize.height / 2
+                x: dockFrame.maxX + chipGap,
+                y: dockFrame.midY - frameSize.height / 2
             )
         case .right:
             origin = CGPoint(
-                x: mainWindow.frame.minX - frameSize.width - chipGap,
-                y: mainWindow.frame.midY - frameSize.height / 2
+                x: dockFrame.minX - frameSize.width - chipGap,
+                y: dockFrame.midY - frameSize.height / 2
             )
         case .bottom:
             origin = CGPoint(
-                x: mainWindow.frame.midX - frameSize.width / 2,
-                y: mainWindow.frame.maxY + chipGap
+                x: dockFrame.midX - frameSize.width / 2,
+                y: dockFrame.maxY + chipGap
             )
         }
 

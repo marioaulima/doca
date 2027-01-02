@@ -20,7 +20,7 @@ final class MenuClickService {
         }
 
         if action.requiresFrontmost {
-            WorkspaceService.shared.activateOrOpen(bundleIdentifier: targetApp)
+            await WorkspaceService.shared.bringForward(bundleIdentifier: targetApp, needsWindow: action.needsWindow == true)
             try? await Task.sleep(for: .milliseconds(250))
         }
 
@@ -74,7 +74,7 @@ final class MenuClickService {
     private func presentUnavailableAlert(targetApp: String, actionTitle: String) {
         let alert = NSAlert()
         alert.messageText = "Menu action unavailable"
-        alert.informativeText = "Docky couldn't find a running process for \(targetApp) to perform \(actionTitle.lowercased())."
+        alert.informativeText = "Doca couldn't find a running process for \(targetApp) to perform \(actionTitle.lowercased())."
         alert.alertStyle = .warning
         alert.runModal()
     }

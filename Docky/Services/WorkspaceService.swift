@@ -52,9 +52,9 @@ final class WorkspaceService: ObservableObject {
     var runningBundleIdentifiers: Set<String> { Set(runningByBundleID.keys) }
 
     private var observers: [NSObjectProtocol] = []
+    private var dockPresence: DockPresenceObserver?
     private var cancellables: Set<AnyCancellable> = []
     private var attemptedMinimizedWindowPreviewIDs: Set<String> = []
-    private var attemptedAppWindowPreviewIDs: Set<String> = []
     private var liveFocusPreviewSession: LiveWindowPreviewSession?
 
     /// A minimized-window capture can miss on its first try — the genie
@@ -65,22 +65,16 @@ final class WorkspaceService: ObservableObject {
     private let maxMinimizedPreviewAttempts = 3
     private let minimizedPreviewRetryDelay: Duration = .milliseconds(400)
 
-    /// Delay between focusing a window and grabbing a fresh thumbnail of
-    /// it. Long enough for the window to finish coming forward and render
-    /// its current content, short enough to land before the user flips
-    /// back to the switcher.
-    private let postFocusPreviewCaptureDelay: Duration = .milliseconds(250)
-
-    /// Backstop refresh interval for app-window thumbnails. Title-change
-    /// invalidation handles the common case (browsers, IDEs); this catches
-    /// content-only changes (editor scroll, in-page navigation) where the
-    /// title stays put but the cached thumb no longer represents the window.
-    private let appWindowPreviewTTL: TimeInterval = 120
-    private struct PreviewMetadata {
-        let capturedAt: Date
-        let capturedTitle: String
-    }
-    private var appWindowPreviewMetadata: [String: PreviewMetadata] = [:]
+    /// What each cached thumbnail shows, to tell when a new one is needed.
+    private var appWindowPictures: [String: WindowPicture] = [:]
+    /// Windows waiting for a thumbnail, captured one at a time.
+    private var appWindowPreviewQueue: [AppWindow] = []
+    /// When the capture in progress began, or nil when there is none.
+    private var appWindowCaptureStart: Date?
+    /// ScreenCaptureKit can fail to answer at all. After this long, new
+    /// requests stop waiting for it.
+    private let captureTimeout: TimeInterval = 5
+    private var previewContentCache = ShareableContentCache()
 
     private init() {
         refresh()
@@ -122,61 +116,69 @@ final class WorkspaceService: ObservableObject {
         }
 
         let accessibilityGranted = PermissionsService.shared.accessibility == .granted
-        let allWindows = accessibilityGranted ? appWindows(bundleIdentifier: bundleIdentifier) : []
-        let visibleWindows = allWindows.filter { !$0.isMinimized }
-        let isFrontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleIdentifier
-            && !runningApp.isHidden
-
-        // No AX windows can also mean every window is on another Space (AX
-        // can't see those): activate to switch Spaces instead of reopening.
-        if accessibilityGranted, allWindows.isEmpty {
-            if hasWindowOnAnotherSpace(pid: runningApp.processIdentifier) {
-                runningApp.unhide()
-                runningApp.activateTransferringFrontmost(options: [.activateAllWindows])
-            } else if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) {
-                openApplication(at: appURL)
-            }
-            return
-        }
-
-        // Running but every window is minimized: restore the most-recently-minimized.
-        if accessibilityGranted, visibleWindows.isEmpty, !allWindows.isEmpty,
-           let lastMinimized = minimizedWindows.last(where: { $0.bundleIdentifier == bundleIdentifier }) {
-            _ = restoreMinimizedWindow(lastMinimized)
-            return
-        }
-
-        // Already frontmost with at least one visible window: apply user preference.
-        if isFrontmost, !visibleWindows.isEmpty {
-            applyFrontmostAppTileClickBehavior(
-                runningApp: runningApp,
-                visibleWindows: visibleWindows
+        let windows = appWindows(bundleIdentifier: bundleIdentifier)
+        let visibleWindows = windows.filter { !$0.isMinimized }
+        let isFrontmost = !runningApp.isHidden
+            && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleIdentifier
+        var windowElsewhere: CGWindowID?
+        let action = AppClick.action(
+            isStarting: !runningApp.isFinishedLaunching,
+            isFrontmost: isFrontmost,
+            windows: accessibilityGranted
+                ? .init(visible: visibleWindows.count, minimized: windows.count - visibleWindows.count)
+                : nil
+        ) {
+            windowElsewhere = windowOnAnotherSpace(
+                pid: runningApp.processIdentifier,
+                ignoring: Set(windows.compactMap(\.cgWindowID))
             )
-            return
+            return windowElsewhere != nil
         }
 
-        // Default: bring the app forward.
-        runningApp.unhide()
-        runningApp.activateTransferringFrontmost(options: [.activateAllWindows])
+        switch action {
+        case .launch, .reopen:
+            guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else { return }
+            if action == .launch {
+                openApplication(at: appURL)
+            } else {
+                reopenApplication(at: appURL)
+            }
+        case .activate:
+            // Activating the app that is already in front doesn't change Spaces.
+            if isFrontmost, let windowElsewhere,
+               WindowRegistry.shared.bringForwardViaSLPS(pid: runningApp.processIdentifier, cgWindowID: windowElsewhere) {
+                return
+            }
+            runningApp.unhide()
+            runningApp.activateTransferringFrontmost(options: [.activateAllWindows])
+        case .restoreMinimized:
+            guard let window = WindowRegistry.shared.mostRecentlyMinimized(bundleIdentifier: bundleIdentifier) else { return }
+            _ = restoreMinimizedWindow(window)
+        case .frontmostBehavior:
+            applyFrontmostAppTileClickBehavior(runningApp: runningApp, visibleWindows: visibleWindows)
+        }
     }
 
-    /// Whether the window server knows a live, ordinary window for `pid` that
-    /// isn't on the active Space (ordered-in filters stale closed-window entries).
-    private func hasWindowOnAnotherSpace(pid: pid_t) -> Bool {
+    /// A live, ordinary window the window server knows for `pid` that isn't on
+    /// the active Space (ordered-in filters stale closed-window entries).
+    private func windowOnAnotherSpace(pid: pid_t, ignoring known: Set<CGWindowID>) -> CGWindowID? {
         guard let entries = CGWindowListCopyWindowInfo([], kCGNullWindowID) as? [[String: Any]] else {
-            return false
+            return nil
         }
         let connection = CGSMainConnectionID()
-        return entries.contains { entry in
+        for entry in entries {
             guard (entry[kCGWindowOwnerPID as String] as? pid_t) == pid,
                   (entry[kCGWindowLayer as String] as? Int) == 0,
                   ((entry[kCGWindowAlpha as String] as? Double) ?? 0) > 0,
                   (entry[kCGWindowIsOnscreen as String] as? Bool) != true,
-                  let windowID = entry[kCGWindowNumber as String] as? CGWindowID else {
-                return false
+                  let windowID = entry[kCGWindowNumber as String] as? CGWindowID,
+                  !known.contains(windowID),
+                  SLSWindowIsOrderedIn(connection, windowID) else {
+                continue
             }
-            return SLSWindowIsOrderedIn(connection, windowID)
+            return windowID
         }
+        return nil
     }
 
     private func applyFrontmostAppTileClickBehavior(
@@ -236,8 +238,13 @@ final class WorkspaceService: ObservableObject {
         return WindowRegistry.shared.visible
     }
 
+    /// The last thumbnail taken, which may be out of date. Ask for a new one
+    /// with `requestAppWindowPreviews(for:)`.
     func appWindowPreview(for window: AppWindow) -> NSImage? {
-        appWindowPreviews[window.windowIdentifier]
+        let id = window.windowIdentifier
+        // The picture taken while minimizing is the last look of the window.
+        if window.isMinimized, let image = minimizedWindowPreviews[id] { return image }
+        return appWindowPreviews[id]
     }
 
     func liveFocusPreviewImage(for window: AppWindow) async -> NSImage? {
@@ -246,12 +253,7 @@ final class WorkspaceService: ObservableObject {
         }
 
         if let cgWindowID = window.cgWindowID,
-           let cgImage = CGWindowListCreateImagePrivate(
-               .null,
-               [.optionIncludingWindow],
-               cgWindowID,
-               [.boundsIgnoreFraming, .bestResolution]
-           ) {
+           let cgImage = await Self.windowImage(of: cgWindowID) {
             return makeFullSizeImage(from: cgImage)
         }
 
@@ -270,7 +272,8 @@ final class WorkspaceService: ObservableObject {
 
         do {
             let shareableContent = try await shareableContentIncludingOffscreenWindows()
-            guard let shareableWindow = matchingShareableWindow(for: window, in: shareableContent.windows) else {
+            guard !Task.isCancelled,
+                  let shareableWindow = matchingShareableWindow(for: window, in: shareableContent.windows) else {
                 return false
             }
 
@@ -280,11 +283,15 @@ final class WorkspaceService: ObservableObject {
                 onFrame: onFrame
             )
             try await session.start()
+            // `stopLiveFocusPreview` can't stop a session that isn't stored yet.
+            guard !Task.isCancelled else {
+                session.stop()
+                return false
+            }
             liveFocusPreviewSession = session
             return true
         } catch {
             NSLog("[Docky] Live focus preview stream failed for \(window.windowIdentifier): \(error.localizedDescription)")
-            liveFocusPreviewSession = nil
             return false
         }
     }
@@ -296,44 +303,42 @@ final class WorkspaceService: ObservableObject {
 
     @discardableResult
     func focus(window: AppWindow) -> Bool {
-        let didFocus = WindowRegistry.shared.focus(window)
-        if didFocus {
-            refreshPreviewAfterFocus(for: window)
-        }
-        return didFocus
+        WindowRegistry.shared.focus(window)
     }
 
-    /// Grabs a fresh thumbnail right after a window is focused so the
-    /// switcher and hover popover show current content the next time they
-    /// open, instead of a stale cached frame. The window is on screen and
-    /// frontmost at this point, so this is the best chance for an accurate
-    /// capture. Overwrites any cached preview unconditionally.
-    private func refreshPreviewAfterFocus(for window: AppWindow) {
-        guard PermissionsService.shared.screenCapture == .granted else {
-            return
+    /// Puts an app in front so that its menu can be used. A click on its icon
+    /// would also open, restore, hide or switch its windows.
+    ///
+    /// - Parameter needsWindow: Brings a minimized window back when the app has
+    ///   no other one.
+    func bringForward(bundleIdentifier: String, needsWindow: Bool = false) async {
+        func runningApp() -> NSRunningApplication? {
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first
         }
-
-        Task { [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(for: self.postFocusPreviewCaptureDelay)
-            guard let preview = await self.captureAppWindowPreview(for: window) else { return }
-
-            var updatedPreviews = self.appWindowPreviews
-            updatedPreviews[window.windowIdentifier] = preview
-            self.appWindowPreviews = updatedPreviews
-            self.appWindowPreviewMetadata[window.windowIdentifier] = PreviewMetadata(
-                capturedAt: Date(),
-                capturedTitle: window.windowTitle
-            )
-
-            // The window is no longer minimized; drop any stale minimized
-            // thumbnail so it doesn't linger once the window is back up.
-            if self.minimizedWindowPreviews[window.windowIdentifier] != nil {
-                var minimized = self.minimizedWindowPreviews
-                minimized.removeValue(forKey: window.windowIdentifier)
-                self.minimizedWindowPreviews = minimized
-            }
+        if runningApp() == nil {
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else { return }
+            openApplication(at: url)
         }
+        // It has no menu before that.
+        for _ in 0..<100 where runningApp()?.isFinishedLaunching != true {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        if needsWindow, let app = runningApp(), let window = minimizedWindow(ofAppWithoutAnother: app) {
+            restoreMinimizedWindow(window)
+        } else {
+            focusApplication(bundleIdentifier: bundleIdentifier)
+        }
+    }
+
+    /// The window minimized last, if every window of the app is.
+    private func minimizedWindow(ofAppWithoutAnother app: NSRunningApplication) -> AppWindow? {
+        guard let bundleIdentifier = app.bundleIdentifier else { return nil }
+        let windows = appWindows(bundleIdentifier: bundleIdentifier)
+        guard windows.allSatisfy(\.isMinimized),
+              windowOnAnotherSpace(pid: app.processIdentifier, ignoring: Set(windows.compactMap(\.cgWindowID))) == nil else {
+            return nil
+        }
+        return WindowRegistry.shared.mostRecentlyMinimized(bundleIdentifier: bundleIdentifier)
     }
 
     func focusApplication(bundleIdentifier: String) {
@@ -542,13 +547,18 @@ final class WorkspaceService: ObservableObject {
     }
 
     private func openApplication(at appURL: URL) {
+        AppLaunchService.shared.open(appURL)
+    }
+
+    /// Asks a running app for a window. `AppLaunchService` would show it as
+    /// starting.
+    private func reopenApplication(at appURL: URL) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        NSWorkspace.shared.openApplication(
-            at: appURL,
-            configuration: configuration,
-            completionHandler: nil
-        )
+        NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { _, error in
+            guard let error else { return }
+            NSLog("[Doca] Failed to reopen %@: %@", appURL.path, error.localizedDescription)
+        }
     }
 
     func revealApplicationInFinder(bundleIdentifier: String) {
@@ -605,6 +615,11 @@ final class WorkspaceService: ObservableObject {
     }
 
     func refresh() {
+        refreshRunningApps()
+        refreshWindowDerivedState()
+    }
+
+    private func refreshRunningApps() {
         // Docky is invisible to itself: filtering at this source removes
         // it from every downstream surface (dock tiles, settings pickers,
         // grouped running apps in folders, etc.) without needing per-site
@@ -633,7 +648,6 @@ final class WorkspaceService: ObservableObject {
         if runningApps != ordered {
             runningApps = ordered
         }
-        refreshWindowDerivedState()
     }
 
     /// Oldest → newest. Apps without a launchDate (rare; system apps launched
@@ -683,6 +697,14 @@ final class WorkspaceService: ObservableObject {
         }
         observers.append(frontmostToken)
 
+        dockPresence = DockPresenceObserver { [weak self] app in
+            guard let self, let bundleIdentifier = app.bundleIdentifier else { return false }
+            return self.isRunning(bundleIdentifier: bundleIdentifier)
+        } onChange: { [weak self] app in
+            self?.refreshRunningApps()
+            WindowRegistry.shared.dockPresenceChanged(of: app)
+        }
+
         // Seed once so the first render after launch already reflects
         // whichever app was foreground when Docky came up.
         updateFrontmost(NSWorkspace.shared.frontmostApplication)
@@ -703,64 +725,38 @@ final class WorkspaceService: ObservableObject {
             .store(in: &cancellables)
     }
 
-    /// Mirrors the registry's window list into the published `minimizedWindows`
-    /// array and drives preview captures. Called whenever the registry's
-    /// snapshot, the running-apps list, or the screen-capture permission
-    /// changes.
+    /// Follows the registry's window list.
     ///
-    /// Also re-runs the full `refresh()` so the published running-apps list
-    /// catches apps whose `activationPolicy` promotes to `.regular` *after*
-    /// `didLaunchApplicationNotification` (some apps launch as `.prohibited`
-    /// or `.accessory` and only become dock-eligible once their first
-    /// window appears). The `runningApps` setter is diff-guarded so this
-    /// extra pass costs nothing when no app changed eligibility.
+    /// Also refreshes the running-apps list when an app opens its first window
+    /// or loses its last one, to catch apps that never report having finished
+    /// launching. That lists every running app, so it is not done for anything
+    /// else that happens to a window: some change their title all the time.
     private func subscribeToRegistry() {
         WindowRegistry.shared.$windows
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.refresh()
+                self?.refreshWindowDerivedState()
             }
             .store(in: &cancellables)
 
-        // Targeted preview invalidations from the registry: resize-aspect
-        // changes and the outgoing window on focus switches. Fires more
-        // often than the per-window TTL but only for the few windows
-        // where the cached image is provably stale.
-        WindowRegistry.shared.previewInvalidations
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] windowIdentifier in
-                self?.invalidateAppWindowPreview(windowIdentifier: windowIdentifier)
+        WindowRegistry.shared.$windows
+            .map { Set($0.map(\.processIdentifier)) }
+            .removeDuplicates()
+            .throttle(for: .milliseconds(100), scheduler: DispatchQueue.main, latest: true)
+            .sink { [weak self] _ in
+                self?.refreshRunningApps()
             }
             .store(in: &cancellables)
     }
 
-    /// Drops the cached app-window preview for a single window so the
-    /// next refresh pass re-captures it. Used by registry-driven
-    /// invalidations (resize, focus-out) which know more than the TTL
-    /// does about when a cached image stopped being representative.
-    private func invalidateAppWindowPreview(windowIdentifier: String) {
-        guard PermissionsService.shared.screenCapture == .granted else {
-            return
-        }
-        var didChange = false
-        if appWindowPreviews.removeValue(forKey: windowIdentifier) != nil {
-            didChange = true
-        }
-        appWindowPreviewMetadata.removeValue(forKey: windowIdentifier)
-        attemptedAppWindowPreviewIDs.remove(windowIdentifier)
-        guard didChange else { return }
-        refreshAppWindowPreviews(for: WindowRegistry.shared.visible)
-    }
-
-    /// Debug-only: clear the "already attempted" set so every visible
-    /// window is re-considered on the next refresh, then run the
-    /// refresh immediately. Useful when the initial post-launch
-    /// capture pass missed windows (e.g. permission was granted
-    /// after refresh fired) and they're stuck without a thumbnail.
+    /// Debug-only: takes every thumbnail again. Useful when the initial
+    /// captures missed windows (e.g. permission was granted afterwards)
+    /// and they're stuck without one.
     func forceRefreshWindowPreviews() {
-        attemptedAppWindowPreviewIDs.removeAll()
         attemptedMinimizedWindowPreviewIDs.removeAll()
         refreshWindowDerivedState()
+        appWindowPictures.removeAll()
+        requestAppWindowPreviews(for: WindowRegistry.shared.visible)
     }
 
     private func refreshWindowDerivedState() {
@@ -770,13 +766,7 @@ final class WorkspaceService: ObservableObject {
             minimizedWindows = nextMinimized
         }
         refreshMinimizedWindowPreviews(for: nextMinimized)
-        // Source set deliberately includes minimized windows so a
-        // previously-captured preview survives the minimize event.
-        // `refreshAppWindowPreviews` skips capture-attempts for
-        // minimized windows but keeps any existing image around, so the
-        // switcher / hover popover can show a stale-but-useful thumbnail
-        // instead of nothing.
-        refreshAppWindowPreviews(for: registry.switchable(includeMinimized: true))
+        discardUnusedAppWindowPreviews()
     }
 
     private func refreshMinimizedWindowPreviews(for windows: [AppWindow]) {
@@ -848,158 +838,102 @@ final class WorkspaceService: ObservableObject {
         }
     }
 
-    private func refreshAppWindowPreviews(for windows: [AppWindow]) {
-        // Skip the capture path entirely without screen-recording
-        // permission, saving CPU/GPU and avoiding private-API code
-        // paths that would have nothing to render into.
-        guard PermissionsService.shared.screenCapture == .granted else {
-            if !appWindowPreviews.isEmpty {
-                appWindowPreviews = [:]
-            }
-            appWindowPreviewMetadata.removeAll()
-            attemptedAppWindowPreviewIDs = []
-            return
-        }
-
-        let activeWindowIdentifiers = Set(windows.map(\.windowIdentifier))
-        let windowsByIdentifier = DataIntegrityReporter.makeDictionary(
-            windows.map { ($0.windowIdentifier, $0) },
-            site: "WorkspaceService.refreshAppWindowPreviews.windowsByIdentifier"
-        )
-        var updatedPreviews = appWindowPreviews
-        var didChange = false
-        let now = Date()
-
-        for windowIdentifier in updatedPreviews.keys where !activeWindowIdentifiers.contains(windowIdentifier) {
-            updatedPreviews.removeValue(forKey: windowIdentifier)
-            appWindowPreviewMetadata.removeValue(forKey: windowIdentifier)
-            didChange = true
-        }
-
-        // Evict cached previews whose source window's title changed or
-        // whose age exceeded the TTL — the cached image is no longer
-        // representative. Minimized windows are exempt: we can't
-        // refresh their capture anyway, and a stale thumbnail beats no
-        // thumbnail when showing them in the switcher/preview UI.
-        let staleIdentifiers: [String] = appWindowPreviewMetadata.compactMap { id, metadata in
-            guard let window = windowsByIdentifier[id] else { return nil }
-            if window.isMinimized { return nil }
-            let titleChanged = metadata.capturedTitle != window.windowTitle
-            let expired = now.timeIntervalSince(metadata.capturedAt) > appWindowPreviewTTL
-            return (titleChanged || expired) ? id : nil
-        }
-        for identifier in staleIdentifiers {
-            updatedPreviews.removeValue(forKey: identifier)
-            appWindowPreviewMetadata.removeValue(forKey: identifier)
-            attemptedAppWindowPreviewIDs.remove(identifier)
-            didChange = true
-        }
-
-        attemptedAppWindowPreviewIDs = attemptedAppWindowPreviewIDs.intersection(activeWindowIdentifiers)
-        var windowsToCapture: [AppWindow] = []
-
-        for window in windows {
-            // Don't attempt to capture minimized windows; ScreenCaptureKit
-            // can't render them. Any existing cached preview survives
-            // because the eviction loop above skips minimized entries.
-            guard !window.isMinimized,
-                  updatedPreviews[window.windowIdentifier] == nil,
-                  !attemptedAppWindowPreviewIDs.contains(window.windowIdentifier) else {
-                continue
-            }
-
-            attemptedAppWindowPreviewIDs.insert(window.windowIdentifier)
-            windowsToCapture.append(window)
-        }
-
-        if didChange {
-            appWindowPreviews = updatedPreviews
-        }
-
-        captureAppWindowPreviewsIfNeeded(for: windowsToCapture)
+    /// Forgets thumbnails of closed windows, and all of them once Screen
+    /// Recording is taken away.
+    private func discardUnusedAppWindowPreviews() {
+        let isAllowed = PermissionsService.shared.screenCapture == .granted
+        let ids = isAllowed ? Set(WindowRegistry.shared.windows.map(\.windowIdentifier)) : []
+        appWindowPictures = appWindowPictures.filter { ids.contains($0.key) }
+        guard appWindowPreviews.keys.contains(where: { !ids.contains($0) }) else { return }
+        appWindowPreviews = appWindowPreviews.filter { ids.contains($0.key) }
     }
 
-    private func captureAppWindowPreviewsIfNeeded(for windows: [AppWindow]) {
-        guard !windows.isEmpty else {
-            return
+    /// Takes new thumbnails where the cached ones are out of date. Call it when
+    /// thumbnails are about to be shown: nothing is captured otherwise. Cached
+    /// images stay in `appWindowPreviews` until their replacement is ready.
+    func requestAppWindowPreviews(for windows: [AppWindow]) {
+        guard PermissionsService.shared.screenCapture == .granted else { return }
+
+        let now = Date()
+        for window in windows {
+            let id = window.windowIdentifier
+            // A minimized window has nothing on screen to capture.
+            guard !window.isMinimized,
+                  appWindowPictures[id]?.isOutdated(title: window.windowTitle, size: window.frame?.size, now: now) ?? true
+            else { continue }
+            appWindowPreviewQueue.removeAll { $0.windowIdentifier == id }
+            appWindowPreviewQueue.append(window)
         }
 
+        // The list of shareable windows may be from before these ones opened.
+        previewContentCache = ShareableContentCache()
+        guard !appWindowPreviewQueue.isEmpty else { return }
+        if let start = appWindowCaptureStart, now.timeIntervalSince(start) < captureTimeout { return }
+        appWindowCaptureStart = now
         Task { [weak self] in
-            guard let self else { return }
+            await self?.captureQueuedAppWindowPreviews()
+        }
+    }
 
-            let shareableContentCache = ShareableContentCache()
-            for window in windows {
-                guard self.appWindowPreviews[window.windowIdentifier] == nil,
-                      let preview = await self.captureAppWindowPreview(
-                          for: window,
-                          shareableContentCache: shareableContentCache
-                      ) else {
-                    continue
-                }
+    private func captureQueuedAppWindowPreviews() async {
+        defer { appWindowCaptureStart = nil }
+        while !appWindowPreviewQueue.isEmpty {
+            // Cards without any image come first.
+            let index = appWindowPreviewQueue.firstIndex { appWindowPreviews[$0.windowIdentifier] == nil } ?? 0
+            let window = appWindowPreviewQueue.remove(at: index)
+            let id = window.windowIdentifier
+            let start = Date()
+            appWindowCaptureStart = start
+            let picture = WindowPicture(takenAt: start, title: window.windowTitle, size: window.frame?.size)
 
-                guard self.appWindowPreviews[window.windowIdentifier] == nil else {
-                    continue
-                }
-
-                var updatedPreviews = self.appWindowPreviews
-                updatedPreviews[window.windowIdentifier] = preview
-                self.appWindowPreviews = updatedPreviews
-                self.appWindowPreviewMetadata[window.windowIdentifier] = PreviewMetadata(
-                    capturedAt: Date(),
-                    capturedTitle: window.windowTitle
-                )
+            guard let preview = await captureAppWindowPreview(for: window, shareableContentCache: previewContentCache),
+                  PermissionsService.shared.screenCapture == .granted,
+                  // After `captureTimeout` a newer capture may have overtaken this one.
+                  appWindowPictures[id].map({ $0.takenAt < start }) ?? true,
+                  WindowRegistry.shared.windows.contains(where: { $0.windowIdentifier == id }) else {
+                continue
             }
+            appWindowPreviews[id] = preview
+            appWindowPictures[id] = picture
         }
     }
 
     private func captureAppWindowPreview(
         for window: AppWindow,
-        shareableContentCache: ShareableContentCache? = nil
+        shareableContentCache: ShareableContentCache
     ) async -> NSImage? {
         guard PermissionsService.shared.screenCapture == .granted else {
             return nil
         }
 
+        let maxSize = CGSize(width: 480, height: 300)
         if let cgWindowID = window.cgWindowID,
-           let cgImage = CGWindowListCreateImagePrivate(
-               .null,
-               [.optionIncludingWindow],
-               cgWindowID,
-               [.boundsIgnoreFraming, .bestResolution]
-           ),
-           isCaptureShapeReasonable(cgImage, expectedFrame: window.frame) {
-            return makeThumbnail(from: cgImage, maxSize: CGSize(width: 480, height: 300))
+           let thumbnail = await Self.windowThumbnail(of: cgWindowID, expectedFrame: window.frame, maxSize: maxSize) {
+            return makeFullSizeImage(from: thumbnail)
         }
 
         do {
             let shareableContent: SCShareableContent
-            if let shareableContentCache {
-                if let cachedContent = shareableContentCache.content {
-                    shareableContent = cachedContent
-                } else {
-                    let fetchedContent = try await shareableContentIncludingOffscreenWindows()
-                    shareableContentCache.content = fetchedContent
-                    shareableContent = fetchedContent
-                }
+            if let cachedContent = shareableContentCache.content {
+                shareableContent = cachedContent
             } else {
                 shareableContent = try await shareableContentIncludingOffscreenWindows()
+                shareableContentCache.content = shareableContent
             }
 
             guard let shareableWindow = matchingShareableWindow(for: window, in: shareableContent.windows) else {
                 NSLog(
-                    "[Docky] App window preview: no shareable window for \(window.windowIdentifier) title=\(window.windowTitle) totalShareableWindows=\(shareableContent.windows.count)"
+                    "[Doca] App window preview: no shareable window for \(window.windowIdentifier) title=\(window.windowTitle) totalShareableWindows=\(shareableContent.windows.count)"
                 )
                 return nil
             }
 
-            if let cgImage = CGWindowListCreateImagePrivate(
-                .null,
-                [.optionIncludingWindow],
-                shareableWindow.windowID,
-                [.boundsIgnoreFraming, .bestResolution]
-            ),
-               isCaptureShapeReasonable(cgImage, expectedFrame: window.frame) {
-                return makeThumbnail(from: cgImage, maxSize: CGSize(width: 480, height: 300))
+            if let thumbnail = await Self.windowThumbnail(
+                of: shareableWindow.windowID,
+                expectedFrame: window.frame,
+                maxSize: maxSize
+            ) {
+                return makeFullSizeImage(from: thumbnail)
             }
 
             let configuration = SCStreamConfiguration()
@@ -1017,7 +951,8 @@ final class WorkspaceService: ObservableObject {
 
             let filter = SCContentFilter(desktopIndependentWindow: shareableWindow)
             let cgImage = try await captureImage(contentFilter: filter, configuration: configuration)
-            return makeThumbnail(from: cgImage, maxSize: CGSize(width: 480, height: 300))
+            return await Self.inBackground { Self.thumbnail(of: cgImage, maxSize: maxSize) }
+                .flatMap(makeFullSizeImage)
         } catch {
             NSLog("[Docky] App window preview capture failed for \(window.windowIdentifier): \(error.localizedDescription)")
             return nil
@@ -1061,24 +996,23 @@ final class WorkspaceService: ObservableObject {
         guard PermissionsService.shared.screenCapture == .granted else {
             return nil
         }
+        let maxSize = CGSize(width: 320, height: 200)
 
         do {
             let shareableContent = try await shareableContentIncludingOffscreenWindows()
             guard let shareableWindow = matchingShareableWindow(for: window, in: shareableContent.windows) else {
                 NSLog(
-                    "[Docky] Minimized window preview: no shareable window for \(window.windowIdentifier) title=\(window.windowTitle) totalShareableWindows=\(shareableContent.windows.count)"
+                    "[Doca] Minimized window preview: no shareable window for \(window.windowIdentifier) title=\(window.windowTitle) totalShareableWindows=\(shareableContent.windows.count)"
                 )
                 return nil
             }
 
-            if let cgImage = CGWindowListCreateImagePrivate(
-                .null,
-                [.optionIncludingWindow],
-                shareableWindow.windowID,
-                [.boundsIgnoreFraming, .bestResolution]
-            ),
-               isCaptureShapeReasonable(cgImage, expectedFrame: window.frame) {
-                return makeThumbnail(from: cgImage, maxSize: CGSize(width: 320, height: 200))
+            if let thumbnail = await Self.windowThumbnail(
+                of: shareableWindow.windowID,
+                expectedFrame: window.frame,
+                maxSize: maxSize
+            ) {
+                return makeFullSizeImage(from: thumbnail)
             }
 
             let configuration = SCStreamConfiguration()
@@ -1096,7 +1030,8 @@ final class WorkspaceService: ObservableObject {
 
             let filter = SCContentFilter(desktopIndependentWindow: shareableWindow)
             let cgImage = try await captureImage(contentFilter: filter, configuration: configuration)
-            return makeThumbnail(from: cgImage, maxSize: CGSize(width: 320, height: 200))
+            return await Self.inBackground { Self.thumbnail(of: cgImage, maxSize: maxSize) }
+                .flatMap(makeFullSizeImage)
         } catch {
             NSLog("[Docky] Minimized window preview capture failed for \(window.windowIdentifier): \(error.localizedDescription)")
             return nil
@@ -1184,7 +1119,7 @@ final class WorkspaceService: ObservableObject {
     /// CGImage's aspect ratio is more than 3× off from the AX frame
     /// we discard it and let the call site fall through to the SC
     /// path.
-    private func isCaptureShapeReasonable(_ cgImage: CGImage, expectedFrame: CGRect?) -> Bool {
+    nonisolated private static func isCaptureShapeReasonable(_ cgImage: CGImage, expectedFrame: CGRect?) -> Bool {
         guard let expectedFrame, expectedFrame.width > 0, expectedFrame.height > 0,
               cgImage.width > 0, cgImage.height > 0 else {
             return true
@@ -1285,32 +1220,73 @@ final class WorkspaceService: ObservableObject {
         }
     }
 
-    private func makeThumbnail(from cgImage: CGImage, maxSize: CGSize) -> NSImage? {
-        guard cgImage.width > 0, cgImage.height > 0 else {
+    // MARK: - Background capture
+
+    /// The WindowServer takes tens of milliseconds per window, long enough to
+    /// drop frames if the main thread waited for it.
+    nonisolated private static let captureQueue = DispatchQueue(
+        label: "Doca.WorkspaceService.capture",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    private static func inBackground(_ work: @escaping @Sendable () -> CGImage?) async -> CGImage? {
+        await withCheckedContinuation { continuation in
+            captureQueue.async { continuation.resume(returning: work()) }
+        }
+    }
+
+    private static func windowImage(of id: CGWindowID) async -> CGImage? {
+        await inBackground {
+            CGWindowListCreateImagePrivate(.null, [.optionIncludingWindow], id, [.boundsIgnoreFraming, .bestResolution])
+        }
+    }
+
+    private static func windowThumbnail(
+        of id: CGWindowID,
+        expectedFrame: CGRect?,
+        maxSize: CGSize
+    ) async -> CGImage? {
+        // One pixel per point is already more than a thumbnail needs, except
+        // for windows smaller than the thumbnail itself.
+        let isLarge = expectedFrame.map { $0.width >= maxSize.width || $0.height >= maxSize.height } ?? false
+        let resolution: CGWindowImageOption = isLarge ? .nominalResolution : .bestResolution
+        return await inBackground {
+            guard let image = CGWindowListCreateImagePrivate(
+                .null,
+                [.optionIncludingWindow],
+                id,
+                [.boundsIgnoreFraming, resolution]
+            ), isCaptureShapeReasonable(image, expectedFrame: expectedFrame) else { return nil }
+            return thumbnail(of: image, maxSize: maxSize)
+        }
+    }
+
+    nonisolated private static func thumbnail(of image: CGImage, maxSize: CGSize) -> CGImage? {
+        guard image.width > 0, image.height > 0 else { return nil }
+
+        let scale = min(maxSize.width / CGFloat(image.width), maxSize.height / CGFloat(image.height), 1)
+        let width = max(1, Int(CGFloat(image.width) * scale))
+        let height = max(1, Int(CGFloat(image.height) * scale))
+        func context(_ colorSpace: CGColorSpace?) -> CGContext? {
+            guard let colorSpace, colorSpace.model == .rgb else { return nil }
+            return CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        }
+        // HDR color spaces don't fit in 8 bits.
+        guard let context = context(image.colorSpace) ?? context(CGColorSpace(name: CGColorSpace.sRGB)) else {
             return nil
         }
-
-        let sourceSize = CGSize(width: cgImage.width, height: cgImage.height)
-        let scale = min(maxSize.width / sourceSize.width, maxSize.height / sourceSize.height, 1)
-        let thumbnailSize = CGSize(
-            width: max(1, floor(sourceSize.width * scale)),
-            height: max(1, floor(sourceSize.height * scale))
-        )
-
-        let sourceImage = NSImage(cgImage: cgImage, size: sourceSize)
-        let thumbnail = NSImage(size: thumbnailSize)
-        thumbnail.lockFocus()
-        defer { thumbnail.unlockFocus() }
-
-        NSGraphicsContext.current?.imageInterpolation = .high
-        sourceImage.draw(
-            in: NSRect(origin: .zero, size: thumbnailSize),
-            from: NSRect(origin: .zero, size: sourceSize),
-            operation: .copy,
-            fraction: 1
-        )
-        thumbnail.isTemplate = false
-        return thumbnail
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 
     private func makeFullSizeImage(from cgImage: CGImage) -> NSImage? {
@@ -1330,6 +1306,61 @@ final class WorkspaceService: ObservableObject {
 
 private final class ShareableContentCache {
     var content: SCShareableContent?
+}
+
+/// Tells when an app gains or loses its Dock icon while it runs. Some menu bar
+/// apps do that each time their window opens or closes, and macOS only tells
+/// whoever observes the app itself.
+private final class DockPresenceObserver {
+    private let isKnown: (NSRunningApplication) -> Bool
+    private let onChange: (NSRunningApplication) -> Void
+    private var runningApps: NSKeyValueObservation?
+    private var observations: [NSRunningApplication: [NSKeyValueObservation]] = [:]
+
+    init(
+        isKnown: @escaping (NSRunningApplication) -> Bool,
+        onChange: @escaping (NSRunningApplication) -> Void
+    ) {
+        self.isKnown = isKnown
+        self.onChange = onChange
+        // The change only has the apps that came or went, so a helper process
+        // starting doesn't go through every running app.
+        runningApps = NSWorkspace.shared.observe(\.runningApplications, options: [.initial, .old, .new]) { [weak self] _, change in
+            let gone = change.oldValue ?? []
+            let new = change.newValue ?? []
+            DispatchQueue.main.async { self?.update(gone: gone, new: new) }
+        }
+    }
+
+    private func update(gone: [NSRunningApplication], new: [NSRunningApplication]) {
+        for app in gone where observations.removeValue(forKey: app) != nil {
+            // macOS doesn't always announce the end of an app that changed.
+            if app.isTerminated { onChange(app) }
+        }
+        for app in new {
+            observations[app] = [app.observe(\.activationPolicy) { [weak self] app, _ in
+                DispatchQueue.main.async { self?.onChange(app) }
+            }]
+            showIfMissed(app)
+        }
+    }
+
+    private func showIfMissed(_ app: NSRunningApplication) {
+        switch AppArrival.action(
+            hasDockIcon: app.activationPolicy == .regular,
+            isLaunched: app.isFinishedLaunching,
+            isKnown: isKnown(app)
+        ) {
+        case .ignore:
+            break
+        case .waitForLaunch:
+            observations[app]?.append(app.observe(\.isFinishedLaunching) { [weak self] app, _ in
+                DispatchQueue.main.async { self?.showIfMissed(app) }
+            })
+        case .show:
+            onChange(app)
+        }
+    }
 }
 
 private final class LiveWindowPreviewSession: NSObject, SCStreamOutput {

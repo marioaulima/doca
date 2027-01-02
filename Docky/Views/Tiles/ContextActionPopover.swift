@@ -156,7 +156,7 @@ struct ContextActionMenuPresenter: NSViewRepresentable {
         private var actionProvider: (NSEvent.ModifierFlags) -> [ContextAction]
         private var preferredEdge: NSRectEdge
         private var onPresentationChanged: (Bool) -> Void
-        private var isInterruptingAutohide = false
+        private let dockHold = DockHold()
 
         init(
             actionProvider: @escaping (NSEvent.ModifierFlags) -> [ContextAction],
@@ -198,7 +198,7 @@ struct ContextActionMenuPresenter: NSViewRepresentable {
                 NSEvent.removeMonitor(eventMonitor)
             }
 
-            endAutohideInterruption()
+            dockHold.end()
             eventMonitor = nil
             anchorView = nil
         }
@@ -219,6 +219,7 @@ struct ContextActionMenuPresenter: NSViewRepresentable {
                 return event
             }
 
+            (window as? MainWindow)?.updateHoveredTile(for: event)
             let actions = actionProvider(event.modifierFlags)
             guard !actions.isEmpty else {
                 return event
@@ -232,8 +233,8 @@ struct ContextActionMenuPresenter: NSViewRepresentable {
         private func popUpCartouche(menu: NSMenu, in view: NSView) {
             onPresentationChanged(true)
             defer { onPresentationChanged(false) }
-            beginAutohideInterruption(for: view)
-            defer { endAutohideInterruption() }
+            dockHold.begin(for: view)
+            defer { dockHold.end() }
 
             let selector = NSSelectorFromString("_popUpMenuRelativeToRect:inView:preferredEdge:")
             if menu.responds(to: selector) {
@@ -260,18 +261,6 @@ struct ContextActionMenuPresenter: NSViewRepresentable {
                 anchor = NSPoint(x: anchorRect.midX - menu.size.width / 2, y: anchorRect.maxY)
             }
             menu.popUp(positioning: menu.items.last, at: anchor, in: view)
-        }
-
-        private func beginAutohideInterruption(for view: NSView) {
-            guard !isInterruptingAutohide else { return }
-            (view.window as? MainWindow)?.beginInteraction()
-            isInterruptingAutohide = true
-        }
-
-        private func endAutohideInterruption() {
-            guard isInterruptingAutohide else { return }
-            (anchorView?.window as? MainWindow)?.endInteraction()
-            isInterruptingAutohide = false
         }
 
         private func buildMenu(actions: [ContextAction]) -> NSMenu {

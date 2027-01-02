@@ -21,7 +21,6 @@ final class ProfileSwitcherWindowController: NSWindowController {
     private var alphaObservation: NSKeyValueObservation?
     private let preferences = DockyPreferences.shared
     private let profileService = ProfileService.shared
-    private let dockSettings = DockSettingsService.shared
     private let hostingController: NSHostingController<ProfileSwitcherButtonView>
     private let chromeGap: CGFloat = 8
     /// Whether we've called `mainWindow.beginInteraction()` without a
@@ -32,14 +31,17 @@ final class ProfileSwitcherWindowController: NSWindowController {
     /// orderFront/orderOut the companion window on every observation
     /// tick. Driven by `applyStripVisibility`.
     private var isStripVisible = true
+    /// What the root view was last built for. The dock's slide moves this
+    /// window on every frame, and a new root view each time is a full layout.
+    private var builtLayout: (position: ResolvedDockWindowPosition, availableLength: CGFloat)?
 
     init(mainWindow: MainWindow) {
         self.mainWindow = mainWindow
-        let position = preferences.windowPosition
-            .resolved(systemOrientation: dockSettings.orientation)
+        let position = mainWindow.position
         let rootView = ProfileSwitcherButtonView(
+            layoutService: mainWindow.layout,
             dockPosition: position,
-            availableLength: Self.availableLength(for: position, mainFrame: mainWindow.frame),
+            availableLength: Self.availableLength(for: position, mainFrame: mainWindow.companionFrame),
             onActiveChange: { _ in }
         )
         let hosting = NSHostingController(rootView: rootView)
@@ -51,8 +53,9 @@ final class ProfileSwitcherWindowController: NSWindowController {
 
         // Wire the callback now that `self` exists.
         hosting.rootView = ProfileSwitcherButtonView(
+            layoutService: mainWindow.layout,
             dockPosition: position,
-            availableLength: Self.availableLength(for: position, mainFrame: mainWindow.frame),
+            availableLength: Self.availableLength(for: position, mainFrame: mainWindow.companionFrame),
             onActiveChange: { [weak self] active in
                 self?.applySwitcherActive(active)
             }
@@ -81,20 +84,30 @@ final class ProfileSwitcherWindowController: NSWindowController {
         window.collectionBehavior = preferences.windowSpaceBehavior
             .collectionBehavior(includesFullScreenAuxiliary: true)
         window.alphaValue = mainWindow.alphaValue
-        window.ignoresMouseEvents = false
         updateRootViewAndFrame()
         applyStripVisibility(force: true)
 
         alphaObservation = mainWindow.observe(\.alphaValue, options: [.initial, .new]) { [weak self] _, change in
             guard let self, let newAlpha = change.newValue else { return }
             self.window?.alphaValue = newAlpha
-            // When the dock is hidden (alpha ≈ 0) the switcher shouldn't
-            // be reachable either, so stop hit-testing it. The strip's
-            // own visibility gate (profile count / preference) wins on
-            // top of this in `applyStripVisibility`.
-            guard self.isStripVisible else { return }
-            self.window?.ignoresMouseEvents = newAlpha < 0.05
+            self.updateMouseHandling()
         }
+
+        observeChanges { [weak self] in
+            _ = self?.mainWindow?.visibility.isShown
+            self?.updateMouseHandling()
+        }
+        .store(in: &cancellables)
+    }
+
+    /// Nobody can reach the switcher while the dock is hidden. The strip still
+    /// sticks out past the display edge then, and a pointer on it would bring
+    /// the dock out, lose the strip as it moves along, and hide the dock again.
+    private func updateMouseHandling() {
+        guard let window, let mainWindow else { return }
+        window.ignoresMouseEvents = !isStripVisible
+            || !mainWindow.visibility.isShown
+            || mainWindow.alphaValue < 0.05
     }
 
     /// Recomputes whether the companion window should be on-screen at
@@ -111,12 +124,13 @@ final class ProfileSwitcherWindowController: NSWindowController {
         let visible = shouldShowStrip()
         guard force || visible != isStripVisible else { return }
         isStripVisible = visible
+        // The dock must not leave while the pointer is on its way to the strip.
+        mainWindow?.hoverCompanion = visible ? window : nil
+        updateMouseHandling()
         if visible {
             updateRootViewAndFrame()
-            window.ignoresMouseEvents = (mainWindow?.alphaValue ?? 1) < 0.05
             window.orderFront(nil)
         } else {
-            window.ignoresMouseEvents = true
             window.orderOut(nil)
             // Drop the interaction hold so the dock can autohide if the
             // strip was active when it disappeared.
@@ -148,13 +162,11 @@ final class ProfileSwitcherWindowController: NSWindowController {
     }
 
     private func observeMainWindow() {
-        let center = NotificationCenter.default
-        center.publisher(for: NSWindow.didMoveNotification, object: mainWindow)
-            .merge(with: center.publisher(for: NSWindow.didResizeNotification, object: mainWindow))
-            .merge(with: center.publisher(for: NSWindow.didChangeScreenNotification, object: mainWindow))
-            .receive(on: DispatchQueue.main)
+        MainWindow.geometryChanges
+            .filter { [weak self] in $0 === self?.mainWindow }
             .sink { [weak self] _ in
-                self?.updateRootViewAndFrame()
+                guard let self, self.isStripVisible else { return }
+                self.updateRootViewAndFrame()
             }
             .store(in: &cancellables)
     }
@@ -177,16 +189,20 @@ final class ProfileSwitcherWindowController: NSWindowController {
 
     private func updateRootViewAndFrame() {
         guard let window, let mainWindow else { return }
-        let position = preferences.windowPosition
-            .resolved(systemOrientation: dockSettings.orientation)
-        let mainFrame = mainWindow.frame
-        hostingController.rootView = ProfileSwitcherButtonView(
-            dockPosition: position,
-            availableLength: Self.availableLength(for: position, mainFrame: mainFrame),
-            onActiveChange: { [weak self] active in
-                self?.applySwitcherActive(active)
-            }
-        )
+        let position = mainWindow.position
+        let mainFrame = mainWindow.companionFrame
+        let availableLength = Self.availableLength(for: position, mainFrame: mainFrame)
+        if builtLayout?.position != position || builtLayout?.availableLength != availableLength {
+            builtLayout = (position, availableLength)
+            hostingController.rootView = ProfileSwitcherButtonView(
+                layoutService: mainWindow.layout,
+                dockPosition: position,
+                availableLength: availableLength,
+                onActiveChange: { [weak self] active in
+                    self?.applySwitcherActive(active)
+                }
+            )
+        }
         hostingController.view.layoutSubtreeIfNeeded()
         let size = hostingController.view.fittingSize
         guard size.width > 0, size.height > 0 else { return }
@@ -215,7 +231,7 @@ final class ProfileSwitcherWindowController: NSWindowController {
             )
         }
 
-        window.setFrame(CGRect(origin: origin, size: size).integral, display: true)
+        window.place(CGRect(origin: origin, size: size).integral)
     }
 
     private static func availableLength(
@@ -234,6 +250,7 @@ private final class ProfileSwitcherCompanionWindow: NSWindow {
             backing: .buffered,
             defer: false
         )
+        isReleasedWhenClosed = false
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false

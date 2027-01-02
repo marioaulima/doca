@@ -66,6 +66,11 @@ struct WidgetSettingsView: View {
                 tileID: tileID,
                 schema: ExternalWidgetRegistry.shared.metadata(for: identifier)?.settingsSchema ?? []
             )
+        case .native(let native):
+            ExternalWidgetSettingsForm(
+                tileID: tileID,
+                schema: NativeWidgetActions.settingsSchema(for: native)
+            )
         case .calendarDate, .reminders, .batteries, .systemStatus, .search, .photoFrame:
             EmptyView()
         }

@@ -28,13 +28,7 @@ struct SystemStatusWidgetTileView: View {
             let layout = layout(in: proxy.size, visibleMetricCount: max(1, metrics.count))
 
             ZStack {
-                Color(nsColor: backgroundTintColor)
-                    .dockyGlassBorder(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-
-                if !isWithinStack {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                }
+                WidgetSurface(cornerRadius: cornerRadius, isDetached: isExpanded)
 
                 content(metrics: metrics, layout: layout)
             }
@@ -196,10 +190,6 @@ struct SystemStatusWidgetTileView: View {
             // Follows the text size, capped so the symbol stays inside the ring.
             iconSize: min(min(circleDiameter * 0.28, renderedSpan == .three ? 16 : 20) * textScale, circleDiameter * 0.5)
         )
-    }
-
-    private var backgroundTintColor: NSColor {
-        .windowBackgroundColor
     }
 
     private func accentColor(for metric: SystemStatusMetricSnapshot) -> NSColor {

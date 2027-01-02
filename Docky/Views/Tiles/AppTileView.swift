@@ -17,23 +17,25 @@ struct AppTileView: View {
     /// only applies to real app overrides.
     var iconOverridePaddingFraction: CGFloat? = nil
     @Bindable private var preferences = DockyPreferences.shared
-    @ObservedObject private var workspace = WorkspaceService.shared
-    @ObservedObject private var windowRegistry = WindowRegistry.shared
+
+    private var status: AppTileStatus {
+        TileStatusStore.shared.app(tile.bundleIdentifier)
+    }
 
     private var isRunning: Bool {
-        workspace.isRunning(bundleIdentifier: tile.bundleIdentifier)
+        status.isRunning
     }
 
     private var isHidden: Bool {
-        workspace.isHidden(bundleIdentifier: tile.bundleIdentifier)
+        status.isHidden
     }
 
     /// Idle = running with no windows left open. Only trustworthy with
     /// Accessibility granted — without it the registry is empty and every
     /// running app would read as windowless.
     private var isIdle: Bool {
-        guard isRunning, PermissionsService.shared.accessibility == .granted else { return false }
-        return windowRegistry.windows(forBundleIdentifier: tile.bundleIdentifier).isEmpty
+        guard isRunning, TileStatusStore.shared.isAccessibilityGranted else { return false }
+        return !status.hasWindows
     }
 
     private var isDimmed: Bool {
@@ -46,6 +48,22 @@ struct AppTileView: View {
                 .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// How large an app's icon comes out in a tile of this size. Follows
+    /// `baseIconView`.
+    static func iconExtent(
+        of bundleIdentifier: String,
+        in size: CGFloat,
+        clipShape: DockClipShape,
+        transparencyCompensationInset inset: CGFloat
+    ) -> CGFloat {
+        let preferences = DockyPreferences.shared
+        if preferences.effectiveAppIconOverrideURL(forBundleIdentifier: bundleIdentifier) != nil {
+            let padding = preferences.appIconOverridePadding(forBundleIdentifier: bundleIdentifier)
+            return padding > 0 ? size * (1 - 2 * padding) : size - 2 * inset
+        }
+        return clipShape == .circle ? size - 2 * (inset + 2) : size
     }
 
     @ViewBuilder

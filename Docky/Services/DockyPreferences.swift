@@ -411,6 +411,7 @@ enum DockWindowPosition: String, CaseIterable, Identifiable {
     case left
     case right
     case bottom
+    case top
 
     var id: String { rawValue }
 
@@ -420,6 +421,7 @@ enum DockWindowPosition: String, CaseIterable, Identifiable {
         case .left: String(localized: "Left")
         case .right: String(localized: "Right")
         case .bottom: String(localized: "Bottom")
+        case .top: String(localized: "Top")
         }
     }
 
@@ -437,6 +439,8 @@ enum DockWindowPosition: String, CaseIterable, Identifiable {
             .right
         case .bottom:
             .bottom
+        case .top:
+            .top
         }
     }
 }
@@ -534,16 +538,16 @@ enum MaximizedWindowBehavior: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .ignore: String(localized: "Ignore")
-        case .hideDocky: String(localized: "Hide Docky")
+        case .hideDocky: String(localized: "Hide Doca")
         case .resizeWindow: String(localized: "Resize Windows")
         }
     }
 
     var detail: String {
         switch self {
-        case .ignore: String(localized: "Maximized windows render under Docky.")
-        case .hideDocky: String(localized: "Slide Docky off-screen while a maximized window is on its display, with edge-dwell to reveal.")
-        case .resizeWindow: String(localized: "When an app maximizes, shrink its window to leave room for Docky. Requires Accessibility permission and may not work for every app.")
+        case .ignore: String(localized: "Maximized windows render under Doca.")
+        case .hideDocky: String(localized: "Slide Doca off-screen while a maximized window is on its display, with edge-dwell to reveal.")
+        case .resizeWindow: String(localized: "When an app maximizes, shrink its window to leave room for Doca. Requires Accessibility permission and may not work for every app.")
         }
     }
 }
@@ -571,21 +575,8 @@ enum DockClipShape: String, CaseIterable, Identifiable {
     }
 }
 
-enum ResolvedDockWindowPosition {
-    case top
-    case left
-    case right
-    case bottom
-
-    var isVertical: Bool {
-        switch self {
-        case .left, .right:
-            true
-        case .top, .bottom:
-            false
-        }
-    }
-}
+/// Doca keeps the type with its other placement geometry (`DockPlacement`).
+typealias ResolvedDockWindowPosition = DockEdge
 
 /// Behavior when an app tile is clicked while that app is already frontmost
 /// with at least one visible (non-minimized) window. Default `.none` keeps the
@@ -3620,6 +3611,7 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
         static let folderBadgePreviewStyle = "docky.folderBadgePreviewStyle"
         static let opensAtLogin = "docky.opensAtLogin"
         static let autohideWindowDelay = "docky.autohideWindowDelay"
+        static let hasDroppedOldAutohideWindowDelay = "docky.hasDroppedOldAutohideWindowDelay"
         static let autohideAnimationDuration = "docky.autohideAnimationDuration"
         static let fullscreenRevealDelay = "docky.fullscreenRevealDelay"
         static let windowPreviewHoverDelay = "docky.windowPreviewHoverDelay"
@@ -3733,10 +3725,12 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
         static let folderBadgeMode: FolderBadgeMode = .combined
         static let folderBadgePreviewStyle: FolderBadgePreviewStyle = .dot
         static let opensAtLogin = true
-        static let autohideWindowDelay: TimeInterval = 0.5
+        /// Apple's Dock leaves at once. This only forgives a pointer that
+        /// slips off the dock and comes right back.
+        static let autohideWindowDelay: TimeInterval = 0.08
         static let autohideAnimationDuration: TimeInterval = 0.22
         static let fullscreenRevealDelay: TimeInterval = 0.5
-        static let windowPreviewHoverDelay: TimeInterval = 1.0
+        static let windowPreviewHoverDelay: TimeInterval = 0.35
         static let windowPreviewLayout: WindowSwitcherLayout = .auto
         static let maximizedWindowBehavior: MaximizedWindowBehavior = .ignore
         static let hidesSystemDock = true
@@ -3752,7 +3746,8 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
         static let enablesShelveMode = false
         static let shelveHidesFinder = true
         static let shelveHidesTrash = true
-        static let hidesRecentApps = false
+        // A closed app that is not pinned leaves the dock at once.
+        static let hidesRecentApps = true
         static let hidesProfileStrip = false
         static let appTileFrontmostClickBehavior: AppTileFrontmostClickBehavior = .none
         static let activeIndicatorShape: DockTileIndicatorShape = .dot
@@ -3874,6 +3869,14 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
         let storedFolderBadgeMode = defaults.string(forKey: Keys.folderBadgeMode)
         let storedFolderBadgePreviewStyle = defaults.string(forKey: Keys.folderBadgePreviewStyle)
         let storedOpensAtLogin = defaults.object(forKey: Keys.opensAtLogin) as? Bool
+        // 0.5 was the default. Saved by an earlier version, it is not a choice
+        // somebody made. Looked at once, so that 0.5 can still be chosen.
+        if !defaults.bool(forKey: Keys.hasDroppedOldAutohideWindowDelay) {
+            if defaults.object(forKey: Keys.autohideWindowDelay) as? Double == 0.5 {
+                defaults.removeObject(forKey: Keys.autohideWindowDelay)
+            }
+            defaults.set(true, forKey: Keys.hasDroppedOldAutohideWindowDelay)
+        }
         let storedAutohideWindowDelay = defaults.object(forKey: Keys.autohideWindowDelay) as? Double
         let storedAutohideAnimationDuration = defaults.object(forKey: Keys.autohideAnimationDuration) as? Double
         let storedFullscreenRevealDelay = defaults.object(forKey: Keys.fullscreenRevealDelay) as? Double
@@ -4428,7 +4431,8 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
 
         let orientation: DockSettingsService.Orientation
         switch windowPosition {
-        case .system:
+        case .system, .top:
+            // The macOS Dock has no top orientation, so it stays where it is.
             return
         case .left:
             orientation = .left
@@ -4591,7 +4595,7 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
             return nil
         }
 
-        return try? JSONDecoder().decode([WidgetPlacement].self, from: data)
+        return JSONDecoder.decodeReadable(WidgetPlacement.self, from: data)?.elements
     }
 
     private static func decodeAppWidgetDisplays(from data: Data?) -> [AppWidgetDisplay]? {
@@ -4599,7 +4603,7 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
             return nil
         }
 
-        return try? JSONDecoder().decode([AppWidgetDisplay].self, from: data)
+        return JSONDecoder.decodeReadable(AppWidgetDisplay.self, from: data)?.elements
     }
 
     private static func decodeAppIconOverrides(from data: Data?) -> [AppIconOverride]? {
@@ -4639,7 +4643,7 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
             return nil
         }
 
-        return try? JSONDecoder().decode([PinnedTileItem].self, from: data)
+        return JSONDecoder.decodeReadable(PinnedTileItem.self, from: data)?.elements
     }
 
     private static func decodeTrailingItems(from data: Data?) -> [TrailingTileItem]? {
@@ -4647,7 +4651,7 @@ enum LaunchpadSortMode: String, CaseIterable, Codable, Identifiable {
             return nil
         }
 
-        return try? JSONDecoder().decode([TrailingTileItem].self, from: data)
+        return JSONDecoder.decodeReadable(TrailingTileItem.self, from: data)?.elements
     }
 
     private static func normalizedBundleIdentifiers(_ bundleIdentifiers: [String]) -> [String] {

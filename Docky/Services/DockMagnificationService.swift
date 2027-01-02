@@ -17,8 +17,6 @@ import QuartzCore
 
 @Observable
 final class DockMagnificationService {
-    static let shared = DockMagnificationService()
-
     /// Animated factor in [0, 1]. Multiplied into the per-icon falloff so the
     /// effect ramps in/out without a jarring snap when the cursor crosses
     /// the dock boundary.
@@ -56,7 +54,13 @@ final class DockMagnificationService {
     /// having to observe the pointer.
     @ObservationIgnored var onUpdate: (() -> Void)?
 
-    private init() {
+    /// Set while a tile is dragged. The icons ramp back to their resting size
+    /// and stay there, so the places they can land in hold still.
+    @ObservationIgnored var isSuspended = false {
+        didSet { if isSuspended { clearPointer() } }
+    }
+
+    init() {
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -65,6 +69,14 @@ final class DockMagnificationService {
             MainActor.assumeIsolated {
                 self?.frameInterval = Self.fastestFrameInterval()
             }
+        }
+    }
+
+    deinit {
+        rampTimer?.invalidate()
+        publishTimer?.invalidate()
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
         }
     }
 
@@ -79,6 +91,7 @@ final class DockMagnificationService {
     /// coordinate to track. Called from `.onContinuousHover` with
     /// `.active(location)`.
     func updatePointer(at location: CGPoint) {
+        guard !isSuspended else { return }
         // Sub-pixel pointer jitter would publish identical-looking values
         // and re-render the dock for nothing. Round-trip suppression keeps
         // mouseMoved spam from spiking CPU.
@@ -242,6 +255,8 @@ struct DockMagnificationLayout {
         let restExtent: CGFloat
         /// Whether the tile takes part in magnification.
         let magnifies: Bool
+        /// How much of its room the tile takes while it opens or closes.
+        var presence: CGFloat = 1
     }
 
     /// Magnified icon side per tile id. Tiles that are missing render at
@@ -275,19 +290,16 @@ struct DockMagnificationLayout {
         var iconSizes: [String: CGFloat] = [:]
         iconSizes.reserveCapacity(items.count)
         var runningOffset = edgePadding
-        for (index, item) in items.enumerated() {
+        for item in items {
             if iconSizes[item.id] == nil {
                 iconSizes[item.id] = item.magnifies
                     ? model.magnifiedExtent(
                         restSize: restIconSize,
-                        restAxisCenter: runningOffset + item.restExtent / 2
+                        restAxisCenter: runningOffset + item.restExtent * item.presence / 2
                     )
                     : restIconSize
             }
-            runningOffset += item.restExtent
-            if index < items.count - 1 {
-                runningOffset += spacing
-            }
+            runningOffset += (item.restExtent + spacing) * item.presence
         }
 
         var restCursor = edgePadding
@@ -301,6 +313,8 @@ struct DockMagnificationLayout {
 
         for (index, item) in items.enumerated() {
             if index > 0 {
+                // Each tile brings the spacing after it.
+                let spacing = spacing * items[index - 1].presence
                 let restGapStart = restCursor
                 restCursor += spacing
                 magCursor += spacing
@@ -312,22 +326,23 @@ struct DockMagnificationLayout {
             }
 
             let iconSize = iconSizes[item.id] ?? restIconSize
+            let restSize = item.restExtent * item.presence
             let magSize = iconSize > restIconSize
-                ? magnifiedExtent(index, iconSize)
-                : item.restExtent
+                ? magnifiedExtent(index, iconSize) * item.presence
+                : restSize
 
             let restTileStart = restCursor
             let magTileStart = magCursor
-            restCursor += item.restExtent
+            restCursor += restSize
             magCursor += magSize
 
             if anchoredMag == nil, cursor < restCursor {
-                let denom = item.restExtent > 0 ? item.restExtent : 1
+                let denom = restSize > 0 ? restSize : 1
                 let fraction = (cursor - restTileStart) / denom
                 anchoredMag = magTileStart + fraction * magSize
             }
 
-            totalGrowth += magSize - item.restExtent
+            totalGrowth += magSize - restSize
         }
 
         self.iconSizes = iconSizes

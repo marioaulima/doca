@@ -12,26 +12,30 @@ struct AppFolderTileView: View {
     let tile: AppFolderTile
     let cornerRadius: CGFloat
     let suppressesGroupedOpenedBackdrop: Bool
+    /// Set while a dragged app is held over the folder or flies into it.
+    let join: FolderJoin?
+    /// An app whose place is kept empty, because its icon is drawn elsewhere.
+    let hiddenApp: String?
     private let dockSettings = DockSettingsService.shared
-    @ObservedObject private var layout = DockLayoutService.shared
+    @Environment(\.dockLayout) private var layout
     @Bindable private var preferences = DockyPreferences.shared
     @ObservedObject private var store = TileStore.shared
-    @ObservedObject private var workspace = WorkspaceService.shared
-    @ObservedObject private var dockBadges = DockBadgeService.shared
+    private let status = TileStatusStore.shared
 
     init(
         tile: AppFolderTile,
         cornerRadius: CGFloat,
-        suppressesGroupedOpenedBackdrop: Bool = false
+        suppressesGroupedOpenedBackdrop: Bool = false,
+        join: FolderJoin? = nil,
+        hiddenApp: String? = nil
     ) {
         self.tile = tile
         self.cornerRadius = cornerRadius
         self.suppressesGroupedOpenedBackdrop = suppressesGroupedOpenedBackdrop
-        self._layout = ObservedObject(wrappedValue: DockLayoutService.shared)
+        self.join = join
+        self.hiddenApp = hiddenApp
         self._preferences = Bindable(wrappedValue: DockyPreferences.shared)
         self._store = ObservedObject(wrappedValue: TileStore.shared)
-        self._workspace = ObservedObject(wrappedValue: WorkspaceService.shared)
-        self._dockBadges = ObservedObject(wrappedValue: DockBadgeService.shared)
     }
 
     var openedAppCount: Int {
@@ -48,7 +52,7 @@ struct AppFolderTileView: View {
         }
 
         return tile.apps.count { app in
-            workspace.isRunning(bundleIdentifier: app.bundleIdentifier)
+            status.app(app.bundleIdentifier).isRunning
         }
     }
 
@@ -61,7 +65,7 @@ struct AppFolderTileView: View {
     }
 
     private var position: ResolvedDockWindowPosition {
-        preferences.windowPosition.resolved(systemOrientation: dockSettings.orientation)
+        layout.position
     }
 
     private var groupedOpenedBackdropExtent: CGFloat {
@@ -176,9 +180,14 @@ struct AppFolderTileView: View {
     }
 
     private func iconGrid(in size: CGSize) -> some View {
-        let displayedApps = Array(tile.apps.prefix(4))
-        let side = min(size.width, size.height) * 0.36
-        let gap = min(size.width, size.height) * (preferences.effectiveTileClipShape == .circle ? 0 : 0.06)
+        let apps = tile.bundleIdentifiers
+        let displayedApps = Array((join?.shown(after: apps) ?? apps).prefix(FolderGrid.capacity))
+        let grid = FolderGrid(
+            size: min(size.width, size.height),
+            isCircular: preferences.effectiveTileClipShape == .circle
+        )
+        let side = grid.side
+        let gap = grid.gap
 
         return ZStack {
             Color.clear
@@ -199,10 +208,13 @@ struct AppFolderTileView: View {
                             let index = row * 2 + column
                             Group {
                                 if index < displayedApps.count {
-                                    gridIcon(
-                                        forBundleIdentifier: displayedApps[index].bundleIdentifier,
-                                        side: side
-                                    )
+                                    let app = displayedApps[index]
+                                    let opacity = app == hiddenApp ? 0 : join?.isAnnounced(app) == true ? 0.4 : 1
+                                    gridIcon(forBundleIdentifier: app, side: side)
+                                        .opacity(opacity)
+                                        // The icon that lands here is opaque already.
+                                        .animation(nil, value: opacity)
+                                        .transition(.scale(scale: 0.5).combined(with: .opacity))
                                 } else {
                                     if preferences.effectiveTileClipShape == .circle {
                                         let inset = preferences.effectiveTileClipShape == .circle ? floor(side * 3 / 32) : 0
@@ -295,7 +307,7 @@ struct AppFolderTileView: View {
     private func previewBadge(forBundleIdentifier bundleIdentifier: String) -> some View {
         if preferences.showsAppBadges,
            preferences.folderBadgeMode == .perApp,
-           let badge = dockBadges.badge(forBundleIdentifier: bundleIdentifier) {
+           let badge = status.app(bundleIdentifier).badge {
             switch preferences.folderBadgePreviewStyle {
             case .dot:
                 DockBadgeDotView(scale: 1.35, verticalOffsetFactor: -0.20)
@@ -900,7 +912,7 @@ struct AppFolderListMenuPresenter: NSViewRepresentable {
         private var preferredEdge: NSRectEdge
         private weak var anchorView: NSView?
         private var isShowing = false
-        private var isInterruptingAutohide = false
+        private let dockHold = DockHold()
 
         init(tile: AppFolderTile, tileID: String, isPresented: Binding<Bool>, preferredEdge: NSRectEdge) {
             self.tile = tile
@@ -922,9 +934,9 @@ struct AppFolderListMenuPresenter: NSViewRepresentable {
 
             anchorView = view
             isShowing = true
-            beginAutohideInterruption(for: view)
+            dockHold.begin(for: view)
             popUp(menu: buildMenu(), in: view)
-            endAutohideInterruption()
+            dockHold.end()
             isShowing = false
 
             DispatchQueue.main.async { [isPresented] in
@@ -934,7 +946,7 @@ struct AppFolderListMenuPresenter: NSViewRepresentable {
         }
 
         func close() {
-            endAutohideInterruption()
+            dockHold.end()
             isShowing = false
         }
 
@@ -1040,17 +1052,6 @@ struct AppFolderListMenuPresenter: NSViewRepresentable {
             menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.midX - menu.size.width / 2, y: view.bounds.maxY), in: view)
         }
 
-        private func beginAutohideInterruption(for view: NSView) {
-            guard !isInterruptingAutohide else { return }
-            (view.window as? MainWindow)?.beginInteraction()
-            isInterruptingAutohide = true
-        }
-
-        private func endAutohideInterruption() {
-            guard isInterruptingAutohide else { return }
-            (anchorView?.window as? MainWindow)?.endInteraction()
-            isInterruptingAutohide = false
-        }
     }
 }
 
@@ -1096,7 +1097,7 @@ struct AppFolderPopoverPresenter: NSViewRepresentable {
         private var isPresented: Binding<Bool>
         private var preferredEdge: NSRectEdge
         private weak var anchorView: NSView?
-        private var isInterruptingAutohide = false
+        private let dockHold = DockHold()
         private var globalClickMonitor: Any?
         private var localClickMonitor: Any?
         private var dragEndSubscription: AnyCancellable?
@@ -1132,7 +1133,7 @@ struct AppFolderPopoverPresenter: NSViewRepresentable {
         func show(relativeTo view: NSView) {
             guard view.window != nil, !popover.isShown else { return }
             anchorView = view
-            beginAutohideInterruption(for: view)
+            dockHold.begin(for: view)
             // Size the popover for the current tile BEFORE showing.
             // Why: relying on SwiftUI's .onAppear to resize after show left the
             // host view smaller than the SwiftUI content when the tile grew
@@ -1147,14 +1148,14 @@ struct AppFolderPopoverPresenter: NSViewRepresentable {
         func close() {
             removeClickAwayMonitors()
             cancelDragEndSubscription()
-            endAutohideInterruption()
+            dockHold.end()
             popover.performClose(nil)
         }
 
         func popoverDidClose(_ notification: Notification) {
             removeClickAwayMonitors()
             cancelDragEndSubscription()
-            endAutohideInterruption()
+            dockHold.end()
             guard isPresented.wrappedValue else { return }
             DispatchQueue.main.async { [isPresented] in
                 isPresented.wrappedValue = false
@@ -1234,18 +1235,6 @@ struct AppFolderPopoverPresenter: NSViewRepresentable {
                     isPresented.wrappedValue = false
                 }
             }
-        }
-
-        private func beginAutohideInterruption(for view: NSView) {
-            guard !isInterruptingAutohide else { return }
-            (view.window as? MainWindow)?.beginInteraction()
-            isInterruptingAutohide = true
-        }
-
-        private func endAutohideInterruption() {
-            guard isInterruptingAutohide else { return }
-            (anchorView?.window as? MainWindow)?.endInteraction()
-            isInterruptingAutohide = false
         }
 
         private func updateContentSize(_ size: CGSize) {

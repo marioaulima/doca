@@ -27,7 +27,10 @@ final class LaunchAtLoginService {
                 if SMAppService.mainApp.status != .enabled {
                     try SMAppService.mainApp.register()
                 }
-            } else if SMAppService.mainApp.status != .notRegistered {
+            } else if isEnabled {
+                // An app that never registered reports `.notFound`, and
+                // unregistering it throws. That failure used to be saved as
+                // "off" before the first launch could turn this on.
                 try SMAppService.mainApp.unregister()
             }
 

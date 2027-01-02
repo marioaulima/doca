@@ -21,13 +21,19 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
     private var isPreviewHovered = false
     private var isHoldingDockVisible = false
     private weak var heldMainWindow: MainWindow?
+    /// The tile's place on the screen when its panel opened. The panel touches it.
+    private var sourceScreenFrame = CGRect.zero
+    /// The dock whose tile was last presented.
+    private var dock = DockLayoutService.shared
     private var pendingDismissTask: Task<Void, Never>?
     private var dismissAnimationTask: Task<Void, Never>?
 
     private init() {
-        let window = NSWindow(
+        // Nonactivating like the dock, or a click in the panel would make Doca
+        // the active app and take the keyboard from the one in front.
+        let window = NSPanel(
             contentRect: .zero,
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -36,6 +42,8 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
         window.backgroundColor = .clear
         window.isOpaque = false
         window.hasShadow = false
+        window.hidesOnDeactivate = false
+        window.animationBehavior = .none
         super.init(window: window)
     }
 
@@ -49,9 +57,24 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
         sourceTileID: String,
         sourceFrame: CGRect,
         cornerRadius: CGFloat,
-        renderedSpan: TileSpan
+        renderedSpan: TileSpan,
+        dock: DockLayoutService
     ) {
         guard let window else { return }
+
+        // The pointer came back to the icon from the panel.
+        if currentTileID == sourceTileID, window.isVisible {
+            pendingDismissTask?.cancel()
+            pendingDismissTask = nil
+            return
+        }
+        // The event that says it left another widget's panel can come later.
+        isPreviewHovered = false
+
+        // The hold on the previous dock must not outlive the move.
+        if self.dock !== dock { endDockVisibilityHoldIfNeeded() }
+        self.dock = dock
+        sourceScreenFrame = convertToScreen(sourceFrame)
 
         currentTileID = sourceTileID
         activeSourceTileID = sourceTileID
@@ -104,6 +127,7 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
         .onHover { isHovering in
             WidgetExpansionWindowController.shared.setPreviewHovered(isHovering, sourceTileID: sourceTileID)
         }
+        .docaTone()
 
         let finalOrigin = frameOrigin(for: windowSize, sourceFrame: sourceFrame)
         let slide = slideOffsetVector()
@@ -111,7 +135,7 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
         let finalFrame = CGRect(origin: finalOrigin, size: windowSize)
         let initialFrame = CGRect(origin: initialOrigin, size: windowSize)
 
-        window.contentView = NSHostingView(rootView: rootView)
+        window.contentView = PanelHostingView(rootView: rootView)
         window.setFrame(initialFrame, display: false)
         window.alphaValue = 0
         window.orderFront(nil)
@@ -122,6 +146,12 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
             window.animator().setFrame(finalFrame, display: true)
             window.animator().alphaValue = 1
         }
+    }
+
+    override func close() {
+        super.close()
+        // A closed window keeps its SwiftUI views alive and ticking.
+        window?.contentView = nil
     }
 
     func dismiss(sourceTileID: String) {
@@ -166,9 +196,18 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
 
         pendingDismissTask?.cancel()
         pendingDismissTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled else { return }
-            guard self.currentTileID == sourceTileID, !self.isPreviewHovered else { return }
+            // The pointer can be in the panel, or back on its icon, longer than
+            // this before an event says so. It can also cross the panel without
+            // one.
+            var pointer: NSPoint
+            repeat {
+                pointer = NSEvent.mouseLocation
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { return }
+                guard self.currentTileID == sourceTileID, !self.isPreviewHovered else { return }
+                // The icon asks again when the pointer leaves it.
+                if self.isSource(self.dock.hoveredTileID.value, sourceTileID) { return }
+            } while self.keepsPanel(of: sourceTileID, movingFrom: pointer)
             self.dismiss(sourceTileID: sourceTileID)
         }
     }
@@ -185,9 +224,25 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
         }
     }
 
+    /// Whether the pointer is in the panel, on its icon or moving between them.
+    private func keepsPanel(of sourceTileID: String, movingFrom previous: NSPoint) -> Bool {
+        guard let window else { return false }
+        let pointer = NSEvent.mouseLocation
+        if window.frame.contains(pointer) { return true }
+        if let tile = dock.window?.tileUnderPointer { return isSource(tile, sourceTileID) }
+        // A magnified icon goes back to its size when the pointer is in the
+        // panel, which leaves a space between the two.
+        return pointer != previous
+            && DockPlacement.way(to: window.frame, pastDock: sourceScreenFrame, edge: dock.position).contains(pointer)
+    }
+
+    private func isSource(_ tileID: String?, _ sourceTileID: String) -> Bool {
+        tileID.map(dock.sourceID(for:)) == sourceTileID
+    }
+
     private func beginDockVisibilityHoldIfNeeded() {
         guard !isHoldingDockVisible else { return }
-        guard let mainWindow = NSApp.windows.compactMap({ $0 as? MainWindow }).first else { return }
+        guard let mainWindow = dock.window else { return }
 
         mainWindow.beginInteraction()
         heldMainWindow = mainWindow
@@ -244,7 +299,7 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
     }
 
     private func convertToScreen(_ frame: CGRect) -> CGRect {
-        guard let dockFrame = NSApp.windows.compactMap({ $0 as? MainWindow }).first?.frame else {
+        guard let dockFrame = dock.window?.frame else {
             return frame
         }
         return CGRect(
@@ -256,9 +311,7 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
     }
 
     private var dockEdge: NSRectEdge {
-        let prefs = DockyPreferences.shared
-        let settings = DockSettingsService.shared
-        switch prefs.windowPosition.resolved(systemOrientation: settings.orientation) {
+        switch dock.position {
         case .top: return .minY
         case .bottom: return .maxY
         case .left: return .maxX

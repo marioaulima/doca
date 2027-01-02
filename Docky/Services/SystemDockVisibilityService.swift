@@ -20,7 +20,7 @@ final class SystemDockVisibilityService {
     private static let snapshotKey = "docky.systemDockVisibilitySnapshot"
     private static let snapshotNullMarker = "__docky_null__"
     private static let stateFilename = "SystemDockVisibilityState.plist"
-    private static let fallbackBundleIdentifier = "gt.quintero.Docky"
+    private static let fallbackBundleIdentifier = "io.github.marioaulima.doca"
     private static let watchdogAppName = "DockyDockWatchdog.app"
 
     private static let managedKeys: [String] = [
@@ -34,7 +34,7 @@ final class SystemDockVisibilityService {
 
     private static let hiddenValues: [String: CFPropertyList] = [
         "autohide": true as CFBoolean,
-        "autohide-delay": 1000.0 as CFNumber,
+        "autohide-delay": SystemDockSnapshot.hiddenDelay as CFNumber,
         "autohide-time-modifier": 0.0 as CFNumber,
         "no-bouncing": true as CFBoolean,
         "launchanim": false as CFBoolean
@@ -43,6 +43,9 @@ final class SystemDockVisibilityService {
     private let defaults = UserDefaults.standard
     private let sessionID = UUID().uuidString.lowercased()
     private var isWatchdogLaunchPendingOrRunning = false
+    /// Two copies overlap while the app moves to Applications. The one that is
+    /// quitting must not bring back a Dock the other one has just hidden.
+    private(set) var hidesDock = false
 
     private init() {}
 
@@ -71,6 +74,7 @@ final class SystemDockVisibilityService {
     }
 
     func hide() {
+        hidesDock = true
         let snapshot = defaults.dictionary(forKey: Self.snapshotKey) ?? captureSnapshot()
         writeActiveState(snapshot: snapshot)
         startWatchdogIfNeeded()
@@ -79,12 +83,16 @@ final class SystemDockVisibilityService {
     }
 
     func setOrientation(_ orientation: DockSettingsService.Orientation) {
+        // Before `hide()` the person's own edge is not saved yet, so moving
+        // their Dock could never be undone.
+        guard hidesDock else { return }
         CFPreferencesSetAppValue("orientation" as CFString, orientation.rawValue as CFString, Self.dockDomain)
         CFPreferencesAppSynchronize(Self.dockDomain)
         restartDock()
     }
 
     func restore() {
+        hidesDock = false
         restore(using: defaults.dictionary(forKey: Self.snapshotKey))
     }
 
@@ -111,6 +119,13 @@ final class SystemDockVisibilityService {
                 snapshot[key] = Self.snapshotNullMarker
             }
         }
+        // Docky keeps its own copy under the same key. Without it, a Dock that
+        // Docky has hidden would be taken for one the person likes hidden.
+        snapshot = SystemDockSnapshot.original(
+            current: snapshot,
+            docky: UserDefaults(suiteName: "gt.quintero.Docky")?.dictionary(forKey: Self.snapshotKey),
+            nullMarker: Self.snapshotNullMarker
+        )
         defaults.set(snapshot, forKey: Self.snapshotKey)
         defaults.synchronize()
         return snapshot
@@ -147,7 +162,7 @@ final class SystemDockVisibilityService {
         FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?
-            .appendingPathComponent("Docky", isDirectory: true)
+            .appendingPathComponent("Doca", isDirectory: true)
             .appendingPathComponent(Self.stateFilename)
     }
 
