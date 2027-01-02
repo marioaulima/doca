@@ -87,9 +87,13 @@ final class TileTooltipController {
     }
 
     /// The tile under the label has a new frame. SwiftUI says so before it
-    /// moves the view there.
+    /// moves the view there, and lays the view out after that.
     func tileDidMove() {
-        DispatchQueue.main.async { [self] in update() }
+        anchor?.needsLayout = true
+    }
+
+    fileprivate func didLayOut(_ view: NSView) {
+        if view === anchor { update() }
     }
 
     /// Hides the label unless another tile took it over in the same pass, so
@@ -127,6 +131,11 @@ struct TileTooltipPresenter: NSViewRepresentable {
 
     final class AnchorView: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            TileTooltipController.shared.didLayOut(self)
+        }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             super.viewWillMove(toWindow: newWindow)
