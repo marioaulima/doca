@@ -4,7 +4,7 @@
 //
 //  Hover-driven per-tile counterpart to WindowSwitcherOverlayWindowController.
 //  Mirrors WidgetExpansionWindowController's mechanics: a singleton custom
-//  borderless NSWindow at .mainMenu level that slide+fades into place over
+//  borderless NSPanel at .mainMenu level that slide+fades into place over
 //  the source tile's frame. The SwiftUI content (thumbnails or list) is the
 //  same as the global switcher's so the two presentations stay coherent
 //  without coupling their state.
@@ -40,9 +40,11 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
     private var subscriptions: Set<AnyCancellable> = []
 
     private init() {
-        let window = NSWindow(
+        // Nonactivating like the dock, or a menu opened in the preview would
+        // make Doca the active app.
+        let window = NSPanel(
             contentRect: .zero,
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -51,6 +53,8 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
         window.backgroundColor = .clear
         window.isOpaque = false
         window.hasShadow = false
+        window.hidesOnDeactivate = false
+        window.animationBehavior = .none
         super.init(window: window)
 
         // `receive(on:)` because `@Published` sends before the value is set.
@@ -257,6 +261,14 @@ final class WindowPreviewWindowController: NSWindowController, ObservableObject 
             guard self.currentTileID == sourceTileID, !self.isInUse else { return }
             self.dismiss(sourceTileID: sourceTileID)
         }
+    }
+
+    /// The pointer left the dock that this preview holds. Unless it went into
+    /// the preview, waiting for it would only keep the dock out for longer.
+    func pointerDidLeave(_ mainWindow: MainWindow) {
+        guard heldMainWindow === mainWindow, !isInUse,
+              window?.frame.contains(NSEvent.mouseLocation) == false else { return }
+        dismissCurrent()
     }
 
     private func contextMenuClosed() {

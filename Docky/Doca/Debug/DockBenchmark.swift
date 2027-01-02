@@ -19,9 +19,6 @@ enum DockBenchmark {
     /// How many times a tile's body ran since the last reset.
     static var tileBodies = 0
 
-    /// The tile under a made-up pointer. SwiftUI's hover ignores made-up events.
-    static let hovered = PassthroughSubject<String?, Never>()
-
     private static let apps = [
         "Safari", "mail", "Notes", "iCal", "reminders", "AddressBook", "calculator", "Music", "TV", "Photos",
         "podcasts", "Maps", "weather", "stocks", "VoiceMemos", "freeform", "Preview", "TextEdit", "Dictionary",
@@ -112,10 +109,10 @@ enum DockBenchmark {
         var delays: [Double] = []
         for tile in stride(from: 2, to: 20, by: 2) {
             let before = CACurrentMediaTime()
-            hovered.send(tiles[tile].id)
+            layout.hoveredTileID.send(tiles[tile].id)
             while !isTooltipVisible, CACurrentMediaTime() - before < 1.5 { pump(0.001) }
             delays.append(isTooltipVisible ? (CACurrentMediaTime() - before) * 1000 : .infinity)
-            hovered.send(nil)
+            layout.hoveredTileID.send(nil)
             pump(0.25)
         }
         delays.sort()

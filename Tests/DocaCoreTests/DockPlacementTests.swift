@@ -67,6 +67,20 @@ struct DockPlacementTests {
         #expect(origin(.right, .end, distance: 20) == CGPoint(x: 2500, y: -180))
     }
 
+    /// The window covers the distance to the edge, so a click there stays with
+    /// the dock. What is away from the edge does not move.
+    @Test func theWindowReachesTheEdge() {
+        let dock = CGRect(x: 100, y: 200, width: 300, height: 80)
+        #expect(DockPlacement.reachingEdge(dock, edge: .bottom, distance: 20) == CGRect(x: 100, y: 180, width: 300, height: 100))
+        #expect(DockPlacement.reachingEdge(dock, edge: .top, distance: 20) == CGRect(x: 100, y: 200, width: 300, height: 100))
+        #expect(DockPlacement.reachingEdge(dock, edge: .left, distance: 20) == CGRect(x: 80, y: 200, width: 320, height: 80))
+        #expect(DockPlacement.reachingEdge(dock, edge: .right, distance: 20) == CGRect(x: 100, y: 200, width: 320, height: 80))
+        for edge in DockEdge.allCases {
+            let reaching = DockPlacement.reachingEdge(dock, edge: edge, distance: 20)
+            #expect(DockPlacement.reachingEdge(reaching, edge: edge, distance: -20) == dock)
+        }
+    }
+
     // MARK: Usable frame
 
     @Test func usableFrameKeepsTheVisibleTop() {

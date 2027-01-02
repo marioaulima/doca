@@ -65,6 +65,17 @@ nonisolated enum DockPlacement {
         return CGPoint(x: x, y: crossAxis)
     }
 
+    /// The dock's frame made deeper by the space between it and its edge, or
+    /// shallower if `distance` is negative. The side away from the edge stays.
+    static func reachingEdge(_ frame: CGRect, edge: DockEdge, distance: CGFloat) -> CGRect {
+        switch edge {
+        case .top: CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height + distance)
+        case .bottom: CGRect(x: frame.minX, y: frame.minY - distance, width: frame.width, height: frame.height + distance)
+        case .left: CGRect(x: frame.minX - distance, y: frame.minY, width: frame.width + distance, height: frame.height)
+        case .right: CGRect(x: frame.minX, y: frame.minY, width: frame.width + distance, height: frame.height)
+        }
+    }
+
     /// `visible` without the strip the menu bar can cover. macOS reports no
     /// reserved strip while the menu bar hides itself, but the bar still
     /// slides down over whatever is there.

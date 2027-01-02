@@ -13,10 +13,6 @@ final class MainWindowContainerView: NSView {
     private let layout: DockLayoutService
     private let contentView: ClickThroughHostingView
     private var trackingArea: NSTrackingArea?
-    private var topConstraint: NSLayoutConstraint!
-    private var bottomConstraint: NSLayoutConstraint!
-    private var leadingConstraint: NSLayoutConstraint!
-    private var trailingConstraint: NSLayoutConstraint!
     private var pointerDisplayLink: CADisplayLink?
     private var lastPolledPointerLocation: NSPoint?
     private var lastPointerMoveTime: CFTimeInterval = 0
@@ -45,54 +41,12 @@ final class MainWindowContainerView: NSView {
         contentView.sizingOptions = []
         addSubview(contentView)
 
-        topConstraint = contentView.topAnchor.constraint(equalTo: topAnchor)
-        bottomConstraint = bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
-        leadingConstraint = contentView.leadingAnchor.constraint(equalTo: leadingAnchor)
-        trailingConstraint = trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
-
         NSLayoutConstraint.activate([
-            topConstraint, bottomConstraint, leadingConstraint, trailingConstraint
+            contentView.topAnchor.constraint(equalTo: topAnchor),
+            contentView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            contentView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
-
-        applyContentInsets()
-        observePreferencesForInsets()
-    }
-
-    /// Re-applies the per-edge content padding. Full-axis mode forces
-    /// every edge to 0 so the chrome bleeds to the panel border; in
-    /// fit-content mode each edge picks up its own theme/user override
-    /// from `DockyPreferences`.
-    private func applyContentInsets() {
-        let prefs = DockyPreferences.shared
-        let fullAxis = prefs.effectiveWindowAxisSizing == .fullAxis
-        let top = fullAxis ? 0 : prefs.effectiveWindowContentInsetTop
-        let leading = fullAxis ? 0 : prefs.effectiveWindowContentInsetLeading
-        let bottom = fullAxis ? 0 : prefs.effectiveWindowContentInsetBottom
-        let trailing = fullAxis ? 0 : prefs.effectiveWindowContentInsetTrailing
-        topConstraint.constant = top
-        bottomConstraint.constant = bottom
-        leadingConstraint.constant = leading
-        trailingConstraint.constant = trailing
-    }
-
-    /// Observation-framework wiring: every read inside the closure is
-    /// tracked; the `onChange` callback fires once per change, then we
-    /// re-register by recursing. Same pattern AppKit code elsewhere in
-    /// the project uses to bridge from `@Observable` into NSView land.
-    private func observePreferencesForInsets() {
-        withObservationTracking {
-            _ = DockyPreferences.shared.effectiveWindowAxisSizing
-            _ = DockyPreferences.shared.effectiveWindowContentInsetTop
-            _ = DockyPreferences.shared.effectiveWindowContentInsetLeading
-            _ = DockyPreferences.shared.effectiveWindowContentInsetBottom
-            _ = DockyPreferences.shared.effectiveWindowContentInsetTrailing
-        } onChange: { [weak self] in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.applyContentInsets()
-                self.observePreferencesForInsets()
-            }
-        }
     }
 
     override func updateTrackingAreas() {
@@ -116,6 +70,7 @@ final class MainWindowContainerView: NSView {
         super.mouseEntered(with: event)
         (window as? MainWindow)?.pointerDidMove()
         forwardMagnificationPointer(atWindowPoint: event.locationInWindow)
+        updateHoveredTile()
         startPointerPolling()
     }
 
@@ -123,14 +78,20 @@ final class MainWindowContainerView: NSView {
         super.mouseMoved(with: event)
         (window as? MainWindow)?.pointerDidMove()
         forwardMagnificationPointer(atWindowPoint: event.locationInWindow)
+        updateHoveredTile()
         startPointerPolling()
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        pointerDidLeave()
+    }
+
+    private func pointerDidLeave() {
         stopPointerPolling()
         (window as? MainWindow)?.pointerDidMove()
         layout.magnification.clearPointer()
+        setHoveredTile(nil)
     }
 
     override func viewDidMoveToWindow() {
@@ -141,15 +102,12 @@ final class MainWindowContainerView: NSView {
     }
 
     /// An inactive app gets far fewer mouse-moved events, with gaps of up to
-    /// 200 ms, and the dock panel never activates Docky. So magnification and
-    /// a dock that hides also read the pointer once per display frame. The poll
-    /// stops while the pointer rests, and the next mouse-moved event starts it
-    /// again.
-    private func startPointerPolling() {
-        guard pointerDisplayLink == nil,
-              DockSettingsService.shared.magnification || (window as? MainWindow)?.effectivelyAutohides == true else {
-            return
-        }
+    /// 200 ms, and the dock panel never activates Docky. So the dock also reads
+    /// the pointer once per display frame. The poll stops while the pointer
+    /// rests, and starts again with the next mouse-moved event or when the
+    /// tiles move under the pointer.
+    func startPointerPolling() {
+        guard pointerDisplayLink == nil else { return }
         let link = displayLink(target: self, selector: #selector(pollPointer(_:)))
         // Not `.common`: the dock must hold still while a context menu tracks.
         link.add(to: .main, forMode: .default)
@@ -178,15 +136,50 @@ final class MainWindowContainerView: NSView {
         let pointInWindow = window.convertPoint(fromScreen: mouseLocation)
         // An inactive app can get the exit event late.
         guard isMousePoint(convert(pointInWindow, from: nil), in: bounds) else {
-            stopPointerPolling()
-            (window as? MainWindow)?.pointerDidMove()
-            layout.magnification.clearPointer()
+            pointerDidLeave()
             return
         }
         (window as? MainWindow)?.pointerDidMove()
         if DockSettingsService.shared.magnification {
             forwardMagnificationPointer(atWindowPoint: pointInWindow)
         }
+        updateHoveredTile()
+    }
+
+    /// Tells the tiles which one is under the pointer. Every part of the dock
+    /// that notices the pointer asks here, and for where it is now: an event
+    /// can be older than what the poll has already seen.
+    private func updateHoveredTile() {
+        // A tile stays hovered while it is pressed or dragged.
+        guard let window, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+        let location = NSEvent.mouseLocation
+        let pointInWindow = window.convertPoint(fromScreen: location)
+        guard isMousePoint(convert(pointInWindow, from: nil), in: bounds),
+              let tile = layout.tileRow.tile(at: dockPoint(fromWindowPoint: pointInWindow)) else {
+            setHoveredTile(nil)
+            return
+        }
+        guard tile != layout.hoveredTileID.value else { return }
+        // A popover or a panel of ours can lie over the tiles.
+        let front = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
+        let isCovered = front != window.windowNumber && NSApp.window(withWindowNumber: front) != nil
+        setHoveredTile(isCovered ? nil : tile)
+    }
+
+    func setHoveredTile(_ tileID: String?) {
+        guard tileID != layout.hoveredTileID.value else { return }
+        layout.hoveredTileID.send(tileID)
+    }
+
+    /// The point itself, unless it is between the tiles and the edge of the
+    /// display. Then it is the closest one on the tiles.
+    func pointOnTiles(fromWindowPoint point: NSPoint) -> NSPoint {
+        guard isMousePoint(convert(point, from: nil), in: bounds) else { return point }
+        let inDock = dockPoint(fromWindowPoint: point)
+        let moved = layout.tileRow.movedOntoTiles(inDock)
+        // Exactly the same point, which the sum below could miss by a hair.
+        guard moved != inDock else { return point }
+        return NSPoint(x: point.x + moved.x - inDock.x, y: point.y - moved.y + inDock.y)
     }
 
     /// A point of the window in the dock view's coordinates, whose origin is
@@ -220,17 +213,18 @@ final class MainWindowContainerView: NSView {
             growth: isFullAxis ? 0 : layout.chromeMetrics.alongAxisGrowth,
             offset: isFullAxis ? 0 : layout.chromeMetrics.alongAxisOffset
         )
-        let (edgeInset, awayInset, room): (CGFloat, CGFloat, CGFloat) = switch edge {
-        case .top: (topConstraint.constant, bottomConstraint.constant, canvas.maxY - dock.maxY)
-        case .bottom: (bottomConstraint.constant, topConstraint.constant, dock.minY - canvas.minY)
-        case .left: (leadingConstraint.constant, trailingConstraint.constant, canvas.maxX - dock.maxX)
-        case .right: (trailingConstraint.constant, leadingConstraint.constant, dock.minX - canvas.minX)
+        let insets = layout.windowInsets
+        let (awayInset, room): (CGFloat, CGFloat) = switch edge {
+        case .top: (insets.bottom, canvas.maxY - dock.maxY)
+        case .bottom: (insets.top, dock.minY - canvas.minY)
+        case .left: (insets.trailing, canvas.maxX - dock.maxX)
+        case .right: (insets.leading, dock.minX - canvas.minX)
         }
         return DockHoverArea(
             edge: edge,
             dock: dock,
             tiles: Array(layout.tileFrames.values),
-            edgeReach: edgeReach + edgeInset,
+            edgeReach: edgeReach + layout.edgeInset,
             awayReach: awayReach.map { $0 + awayInset + room } ?? 0
         )
         .contains(dockPoint(fromWindowPoint: windowPoint))
@@ -249,7 +243,7 @@ final class MainWindowContainerView: NSView {
     /// while the pointer is on that part of it.
     private func forwardMagnificationPointer(atWindowPoint pointInWindow: NSPoint) {
         let topLeft = dockPoint(fromWindowPoint: pointInWindow)
-        guard cursorIsAtChromeFringe(topLeft, hostingSize: contentView.bounds.size)
+        guard cursorIsAtChromeFringe(topLeft)
             || layout.tileFrames.values.contains(where: { $0.contains(topLeft) }) else {
             layout.magnification.clearPointer()
             return
@@ -272,18 +266,19 @@ final class MainWindowContainerView: NSView {
     /// Cross-axis bounds check against the resting chrome. We don't gate
     /// on the along-axis (proximity to dock edge in that direction is the
     /// whole point of the cosine falloff), only the cross-axis fringe.
-    private func cursorIsAtChromeFringe(_ point: CGPoint, hostingSize: CGSize) -> Bool {
+    private func cursorIsAtChromeFringe(_ point: CGPoint) -> Bool {
         let chromeSize = layout.chromeSize
+        let canvas = layout.tileCanvasFrame
         guard chromeSize.width > 0, chromeSize.height > 0 else { return true }
         switch layout.position {
         case .bottom:
-            return point.y >= hostingSize.height - chromeSize.height
+            return point.y >= canvas.maxY - chromeSize.height
         case .top:
-            return point.y <= chromeSize.height
+            return point.y <= canvas.minY + chromeSize.height
         case .left:
-            return point.x <= chromeSize.width
+            return point.x <= canvas.minX + chromeSize.width
         case .right:
-            return point.x >= hostingSize.width - chromeSize.width
+            return point.x >= canvas.maxX - chromeSize.width
         }
     }
 }
@@ -355,8 +350,11 @@ final class MainWindow: NSPanel {
     private var lastPointerScreenFrame: CGRect?
     private var isFullscreenActiveOnTargetScreen = false
     private var isMaximizedActiveOnTargetScreen = false
-    /// Gap between the dock's window and the display edge it hangs from.
+    /// Gap between the dock's window and the display edge it hangs from: the
+    /// menu bar.
     private var edgeGap: CGFloat = 0
+    /// How far the dock hangs off the edge. Its window covers that distance.
+    private var edgeDistance: CGFloat = 0
     private var headroom = DockHeadroom(tileSize: 0, magnifiedSize: nil)
     /// The visible part of a floating dock. Nil while it is docked.
     private var floatingChromeFrame: CGRect?
@@ -515,7 +513,8 @@ final class MainWindow: NSPanel {
         if let floatingChromeFrame { return floatingChromeFrame }
         let chromeSize = layout.snapshot.chromeSize
         guard chromeSize.width > 0, chromeSize.height > 0 else { return nil }
-        let bounds = restFrame
+        let edge = layout.snapshot.position
+        let bounds = DockPlacement.reachingEdge(restFrame, edge: edge, distance: -edgeDistance)
         let size = CGSize(
             width: min(chromeSize.width, bounds.width),
             height: min(chromeSize.height, bounds.height)
@@ -524,7 +523,7 @@ final class MainWindow: NSPanel {
             size: size,
             screen: bounds,
             visible: bounds,
-            edge: layout.snapshot.position,
+            edge: edge,
             alignment: layout.snapshot.alignment,
             edgeDistance: 0
         )
@@ -716,10 +715,8 @@ final class MainWindow: NSPanel {
             }
             .store(in: &cancellables)
 
-        // Keep the dock visible while any drag is in flight (Finder→dock,
-        // palette, or icon-out-of-folder). The cursor can briefly be outside
-        // the dock window during the transit, so without this the dock would
-        // start to auto-hide just as the user is moving the drag toward it.
+        // Bring the dock out for a drag (Finder→dock, palette, or
+        // icon-out-of-folder), and let it go again at the end.
         DockDragService.shared.$kind
             .map { $0 != nil }
             .removeDuplicates()
@@ -751,6 +748,7 @@ final class MainWindow: NSPanel {
                 guard let self, self.isMenuOpen else { return }
                 self.isMenuOpen = false
                 self.scheduleHideIfNeeded()
+                self.container?.startPointerPolling()
             }
             .store(in: &cancellables)
     }
@@ -950,6 +948,7 @@ final class MainWindow: NSPanel {
         isPointerOnDock = false
         fullscreenRevealWorkItem?.cancel()
         fullscreenRevealWorkItem = nil
+        WindowPreviewWindowController.shared.pointerDidLeave(self)
         scheduleHideIfNeeded()
     }
 
@@ -980,7 +979,7 @@ final class MainWindow: NSPanel {
         // A faded-out dock still has its frame on a display, where the pointer
         // can cross it. Only its edge brings it back.
         guard visibilityState == .visible || !(fadesWhenHidden || isOutOfSight),
-              let container = contentView as? MainWindowContainerView else {
+              let container else {
             return false
         }
         // A dock that is coming in counts as there already, or a pointer that
@@ -1085,9 +1084,18 @@ final class MainWindow: NSPanel {
             || isMenuOpen
             || (wasPressed && NSEvent.pressedMouseButtons & 1 != 0)
             || editMode.isActive
-            || DockDragService.shared.kind != nil
+            || isDragHoldingDock
             // The Search widget is being typed in.
             || (isKeyWindow && Self.allowsKeyWindow)
+    }
+
+    /// A drag over the dock keeps it, and so does one that came out of a
+    /// folder of the dock or that opened one. A drag that only passed by does
+    /// not, even though it goes on.
+    private var isDragHoldingDock: Bool {
+        let drag = DockDragService.shared
+        return drag.kind != nil
+            && (drag.cursorLocation != nil || drag.springLoadedTileID != nil || drag.sourceFolderTileID != nil)
     }
 
     override func resignKey() {
@@ -1142,13 +1150,16 @@ final class MainWindow: NSPanel {
         // Window-frame math needs the *total* horizontal and vertical
         // padding the chrome view leaves around itself inside the panel.
         // Per-edge insets live in `DockyPreferences`; full-axis mode
-        // forces them to zero in `MainWindowContainerView` and we
-        // mirror that here so the panel sizing stays in sync.
+        // forces them to zero so the chrome bleeds to the panel border.
         let fullAxis = preferences.effectiveWindowAxisSizing == .fullAxis
-        let horizontalContentPadding: CGFloat = fullAxis ? 0
-            : preferences.effectiveWindowContentInsetLeading + preferences.effectiveWindowContentInsetTrailing
-        let verticalContentPadding: CGFloat = fullAxis ? 0
-            : preferences.effectiveWindowContentInsetTop + preferences.effectiveWindowContentInsetBottom
+        var windowInsets = fullAxis ? EdgeInsets() : EdgeInsets(
+            top: preferences.effectiveWindowContentInsetTop,
+            leading: preferences.effectiveWindowContentInsetLeading,
+            bottom: preferences.effectiveWindowContentInsetBottom,
+            trailing: preferences.effectiveWindowContentInsetTrailing
+        )
+        let horizontalContentPadding = windowInsets.leading + windowInsets.trailing
+        let verticalContentPadding = windowInsets.top + windowInsets.bottom
         let isFloating = doca.isFloating
         let position = preferences.windowPosition.resolved(systemOrientation: dockSettings.orientation)
         // A centered side dock keeps the system's own idea of the free area.
@@ -1194,7 +1205,14 @@ final class MainWindow: NSPanel {
             0,
             axisLength(of: layoutBounds.size, position: position) - alongAxisContentPadding
         )
-        let edgeDistance = isFloating ? 0 : CGFloat(doca.dockEdgeDistance)
+        edgeDistance = isFloating ? 0 : CGFloat(doca.dockEdgeDistance)
+        switch position {
+        case .top: windowInsets.top += edgeDistance
+        case .bottom: windowInsets.bottom += edgeDistance
+        case .left: windowInsets.leading += edgeDistance
+        case .right: windowInsets.trailing += edgeDistance
+        }
+        layout.setWindowInsets(windowInsets)
         // A dock that fills its edge has nothing left to align.
         let alignment: DockAlignment = isFloating
             || fullAxis
@@ -1299,18 +1317,24 @@ final class MainWindow: NSPanel {
         }
         floatingChromeFrame = nil
 
-        let size = CGSize(width: width, height: height)
-        let shownOrigin = DockPlacement.origin(
-            size: size,
+        let dockSize = CGSize(width: width, height: height)
+        let dockOrigin = DockPlacement.origin(
+            size: dockSize,
             screen: screenBounds,
             visible: visibleBounds,
             edge: position,
             alignment: alignment,
             edgeDistance: edgeDistance
         )
-        edgeGap = edgeDistance + (position == .top ? screenBounds.maxY - visibleBounds.maxY : 0)
+        let shownFrame = DockPlacement.reachingEdge(
+            CGRect(origin: dockOrigin, size: dockSize),
+            edge: position,
+            distance: edgeDistance
+        )
+        let size = shownFrame.size
+        edgeGap = position == .top ? screenBounds.maxY - visibleBounds.maxY : 0
         let hiddenOrigin = DockPlacement.hiddenOrigin(
-            shown: shownOrigin,
+            shown: shownFrame.origin,
             size: size,
             screen: screenBounds,
             edge: position
@@ -1319,7 +1343,7 @@ final class MainWindow: NSPanel {
             $0 != resolvedScreen && $0.frame.intersects(CGRect(origin: hiddenOrigin, size: size))
         }
 
-        let restFrame = CGRect(origin: visibilityState == .hidden ? hiddenOrigin : shownOrigin, size: size)
+        let restFrame = CGRect(origin: visibilityState == .hidden ? hiddenOrigin : shownFrame.origin, size: size)
         revealTriggerZone = DockPlacement.revealZone(
             edge: position,
             screen: screenBounds,
@@ -1561,6 +1585,9 @@ final class MainWindow: NSPanel {
         isOutOfSight = visibilityState == .hidden
         isParked = false
         if isOutOfSight, fadesWhenHidden { park() }
+        // No event tells that the dock came in under a pointer that rests, or
+        // went away from it.
+        if isOutOfSight { container?.setHoveredTile(nil) } else { container?.startPointerPolling() }
         // The last step of a slide can be a jump. The label heard of that move
         // while the dock was still arriving, and hears of no other.
         TileTooltipController.shared.update()
@@ -1574,9 +1601,22 @@ final class MainWindow: NSPanel {
         setFrameOrigin(CGPoint(x: leftEdge - frame.width - 100, y: frame.minY))
     }
 
-    // MARK: Floating drag
+    private var container: MainWindowContainerView? {
+        contentView as? MainWindowContainerView
+    }
+
+    /// Tiles can come, go or grow under a pointer that rests.
+    func tilesDidMove() {
+        guard isPointerOnDock else { return }
+        container?.startPointerPolling()
+    }
 
     override func sendEvent(_ event: NSEvent) {
+        if let event = movedOntoTiles(event) {
+            // From the start, so the event monitors of the tiles see it too.
+            NSApp.sendEvent(event)
+            return
+        }
         if event.type == .leftMouseDown, canDragFloatingDock(with: event) {
             trackFloatingDrag(from: event)
             return
@@ -1587,8 +1627,33 @@ final class MainWindow: NSPanel {
         if event.type == .leftMouseUp, wasPressed {
             wasPressed = false
             pointerDidMove()
+            container?.startPointerPolling()
         }
     }
+
+    /// A click or a drag between the tiles and the edge of the display, as if
+    /// it was on the tile. Nil for every other event.
+    private func movedOntoTiles(_ event: NSEvent) -> NSEvent? {
+        switch event.type {
+        case .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .rightMouseDragged, .rightMouseUp: break
+        default: return nil
+        }
+        guard let location = container?.pointOnTiles(fromWindowPoint: event.locationInWindow),
+              location != event.locationInWindow else { return nil }
+        return NSEvent.mouseEvent(
+            with: event.type,
+            location: location,
+            modifierFlags: event.modifierFlags,
+            timestamp: event.timestamp,
+            windowNumber: windowNumber,
+            context: nil,
+            eventNumber: event.eventNumber,
+            clickCount: event.clickCount,
+            pressure: event.pressure
+        )
+    }
+
+    // MARK: Floating drag
 
     private func canDragFloatingDock(with event: NSEvent) -> Bool {
         guard doca.isFloating,
@@ -1600,7 +1665,7 @@ final class MainWindow: NSPanel {
               chrome.contains(convertPoint(toScreen: event.locationInWindow)) else {
             return false
         }
-        return (contentView as? MainWindowContainerView)?.isBackground(atWindowPoint: event.locationInWindow) == true
+        return container?.isBackground(atWindowPoint: event.locationInWindow) == true
     }
 
     /// Follows the pointer until the button is released. `performDrag` would
