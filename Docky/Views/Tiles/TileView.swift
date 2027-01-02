@@ -591,7 +591,8 @@ struct TileView: View {
                 let tile = proxy.frame(in: .global)
                 return proxy.bounds(of: .scrollView)?.offsetBy(dx: tile.minX, dy: tile.minY)
             } action: { viewport in
-                layout.scrollViewports[tile.id] = viewport
+                // The copy that follows the pointer is in no scroll view.
+                if !isDragging { layout.scrollViewports[tile.id] = viewport }
             }
             .onChange(of: isHovering) { isHovering in
                 updateWidgetExpansionPresentation(isHovering: isHovering, sourceFrame: globalTileFrame)

@@ -388,6 +388,8 @@ final class ClickThroughHostingView: NSHostingView<MainWindowView> {
         DockDragService.shared.destinationIndex = nil
         DockDragService.shared.destinationSection = nil
         DockDragService.shared.documentTargetTileID = nil
+        // A folder that is open already stays open.
+        DockDragService.shared.updateSpringLoadCandidate(nil)
         // Keep paletteDrag alive so re-entry works — the SwiftUI .onDrag-initiated
         // drag is still in flight outside the window, and the palette item can't be
         // recovered from the pasteboard (which only carries the variant ID).
