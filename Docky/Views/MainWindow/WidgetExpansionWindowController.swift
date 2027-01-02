@@ -21,6 +21,8 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
     private var isPreviewHovered = false
     private var isHoldingDockVisible = false
     private weak var heldMainWindow: MainWindow?
+    /// The tile's place on the screen when its panel opened. The panel touches it.
+    private var sourceScreenFrame = CGRect.zero
     /// The dock whose tile was last presented.
     private var dock = DockLayoutService.shared
     private var pendingDismissTask: Task<Void, Never>?
@@ -72,6 +74,7 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
         // The hold on the previous dock must not outlive the move.
         if self.dock !== dock { endDockVisibilityHoldIfNeeded() }
         self.dock = dock
+        sourceScreenFrame = convertToScreen(sourceFrame)
 
         currentTileID = sourceTileID
         activeSourceTileID = sourceTileID
@@ -196,14 +199,15 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
             // The pointer can be in the panel, or back on its icon, longer than
             // this before an event says so. It can also cross the panel without
             // one.
+            var pointer: NSPoint
             repeat {
+                pointer = NSEvent.mouseLocation
                 try? await Task.sleep(for: .milliseconds(120))
                 guard !Task.isCancelled else { return }
                 guard self.currentTileID == sourceTileID, !self.isPreviewHovered else { return }
                 // The icon asks again when the pointer leaves it.
                 if self.isSource(self.dock.hoveredTileID.value, sourceTileID) { return }
-            } while self.window?.frame.contains(NSEvent.mouseLocation) == true
-                || self.isSource(self.dock.window?.tileUnderPointer, sourceTileID)
+            } while self.keepsPanel(of: sourceTileID, movingFrom: pointer)
             self.dismiss(sourceTileID: sourceTileID)
         }
     }
@@ -218,6 +222,18 @@ final class WidgetExpansionWindowController: NSWindowController, ObservableObjec
         } else {
             requestDismiss(sourceTileID: sourceTileID)
         }
+    }
+
+    /// Whether the pointer is in the panel, on its icon or moving between them.
+    private func keepsPanel(of sourceTileID: String, movingFrom previous: NSPoint) -> Bool {
+        guard let window else { return false }
+        let pointer = NSEvent.mouseLocation
+        if window.frame.contains(pointer) { return true }
+        if let tile = dock.window?.tileUnderPointer { return isSource(tile, sourceTileID) }
+        // A magnified icon goes back to its size when the pointer is in the
+        // panel, which leaves a space between the two.
+        return pointer != previous
+            && DockPlacement.way(to: window.frame, pastDock: sourceScreenFrame, edge: dock.position).contains(pointer)
     }
 
     private func isSource(_ tileID: String?, _ sourceTileID: String) -> Bool {

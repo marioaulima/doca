@@ -219,7 +219,7 @@ struct ContextActionMenuPresenter: NSViewRepresentable {
                 return event
             }
 
-            (window as? MainWindow)?.updateHoveredTile()
+            (window as? MainWindow)?.updateHoveredTile(for: event)
             let actions = actionProvider(event.modifierFlags)
             guard !actions.isEmpty else {
                 return event

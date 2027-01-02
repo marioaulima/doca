@@ -199,7 +199,15 @@ final class MainWindowContainerView: NSView {
     /// for. Nil anywhere else.
     func scrollTarget(atWindowPoint point: NSPoint) -> NSView? {
         let moved = pointOnTiles(fromWindowPoint: point)
-        return moved == point ? nil : hitTest(superview?.convert(moved, from: nil) ?? moved)
+        guard moved != point else { return nil }
+        // In the middle of the tile: what scrolls in it ends before its sides.
+        var target = moved
+        let inDock = dockPoint(fromWindowPoint: moved)
+        if let tile = layout.tileRow.tile(at: inDock).flatMap({ layout.tileRow.tiles[$0] }) {
+            target.x += tile.midX - inDock.x
+            target.y -= tile.midY - inDock.y
+        }
+        return hitTest(superview?.convert(target, from: nil) ?? target)
     }
 
     /// The point itself, unless it is between the tiles and the edge of the
@@ -1664,8 +1672,8 @@ final class MainWindow: NSPanel {
 
     /// For a click that is about to be used: it can come without a move that
     /// led to it.
-    func updateHoveredTile() {
-        container?.updateHoveredTile()
+    func updateHoveredTile(for event: NSEvent) {
+        container?.updateHoveredTile(for: event)
     }
 
     override func sendEvent(_ event: NSEvent) {

@@ -762,7 +762,8 @@ struct TileView: View {
             join: folderJoin,
             metrics: FolderTileMetrics(
                 tileSize: effectiveTileSize,
-                iconPadding: appliedTileIconPadding,
+                // Not the tile's own, which a theme can turn off for widgets.
+                iconPadding: layout.scaled(preferences.effectiveTileIconPadding),
                 clipShape: preferences.effectiveTileClipShape
             ),
             cornerRadius: folderCornerRadius
@@ -1375,7 +1376,13 @@ struct TileView: View {
               !isContextMenuPresented,
               !status.isEditing
         else {
-            WidgetExpansionWindowController.shared.requestDismiss(sourceTileID: sourceID)
+            if isHovering {
+                // The tile has no panel any more, so the pointer on it is no
+                // reason to keep the open one.
+                WidgetExpansionWindowController.shared.dismiss(sourceTileID: sourceID)
+            } else {
+                WidgetExpansionWindowController.shared.requestDismiss(sourceTileID: sourceID)
+            }
             return
         }
 
