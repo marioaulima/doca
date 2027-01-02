@@ -91,7 +91,7 @@ enum DockBenchmark {
         let tiles = TileStore.shared.tiles.filter { if case .app = $0.content { true } else { false } }
         let press = measure(60) { index in
             let sourceID = layout.sourceID(for: tiles[(index / 2) % tiles.count].id)
-            TilePressService.shared.registerHover(tileID: sourceID, isHovering: true)
+            if index.isMultiple(of: 2) { TilePressService.shared.press(sourceID) }
             send(index.isMultiple(of: 2) ? .leftMouseDown : .leftMouseUp, at: point(index / 2), in: window)
         }
         report("mouse down or up", press)
@@ -119,7 +119,7 @@ enum DockBenchmark {
         print(String(format: "tooltip           median %6.1f ms   worst %6.1f ms", delays[delays.count / 2], delays.last ?? 0))
 
         // A mouse-down whose mouse-up never arrives.
-        TilePressService.shared.registerHover(tileID: layout.sourceID(for: tiles[0].id), isHovering: true)
+        TilePressService.shared.press(layout.sourceID(for: tiles[0].id))
         send(.leftMouseDown, at: point(1), in: window)
         pump(0.5)
         print("lost mouse-up     \(TilePressService.shared.pressedTileID == nil ? "released" : "STUCK")")

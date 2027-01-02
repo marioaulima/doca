@@ -107,12 +107,14 @@ final class MainWindowContainerView: NSView {
     /// rests, and starts again with the next mouse-moved event or when the
     /// tiles move under the pointer.
     func startPointerPolling() {
+        // Also for a poll that is on. It stood still while a menu was open, and
+        // would end before it looks at what is under the pointer now.
+        lastPolledPointerLocation = nil
         guard pointerDisplayLink == nil else { return }
         let link = displayLink(target: self, selector: #selector(pollPointer(_:)))
         // Not `.common`: the dock must hold still while a context menu tracks.
         link.add(to: .main, forMode: .default)
         pointerDisplayLink = link
-        lastPolledPointerLocation = nil
     }
 
     private func stopPointerPolling() {
@@ -161,9 +163,7 @@ final class MainWindowContainerView: NSView {
             guard let event else { return }
             location = window.convertPoint(toScreen: event.locationInWindow)
         }
-        let pointInWindow = window.convertPoint(fromScreen: location)
-        guard isMousePoint(convert(pointInWindow, from: nil), in: bounds),
-              let tile = layout.tileRow.tile(at: dockPoint(fromWindowPoint: pointInWindow)) else {
+        guard let tile = tile(atScreenPoint: location) else {
             setHoveredTile(nil)
             return
         }
@@ -175,8 +175,26 @@ final class MainWindowContainerView: NSView {
     }
 
     func setHoveredTile(_ tileID: String?) {
-        guard tileID != layout.hoveredTileID.value else { return }
+        let previous = layout.hoveredTileID.value
+        guard tileID != previous else { return }
+        if let previous { TilePressService.shared.release(layout.sourceID(for: previous)) }
         layout.hoveredTileID.send(tileID)
+    }
+
+    /// The tile at a point of the screen, by the rule that hover, clicks and
+    /// drags share.
+    func tile(atScreenPoint location: NSPoint) -> String? {
+        guard let window else { return nil }
+        let point = window.convertPoint(fromScreen: location)
+        guard isMousePoint(convert(point, from: nil), in: bounds) else { return nil }
+        return layout.tileRow.tile(at: dockPoint(fromWindowPoint: point))
+    }
+
+    /// What a scroll between the tiles and the edge of the display is meant
+    /// for. Nil anywhere else.
+    func scrollTarget(atWindowPoint point: NSPoint) -> NSView? {
+        let moved = pointOnTiles(fromWindowPoint: point)
+        return moved == point ? nil : hitTest(superview?.convert(moved, from: nil) ?? moved)
     }
 
     /// The point itself, unless it is between the tiles and the edge of the
@@ -192,7 +210,7 @@ final class MainWindowContainerView: NSView {
 
     /// A point of the window in the dock view's coordinates, whose origin is
     /// at the top left: the ones SwiftUI reports frames in.
-    private func dockPoint(fromWindowPoint point: NSPoint) -> CGPoint {
+    func dockPoint(fromWindowPoint point: NSPoint) -> CGPoint {
         let inHosting = contentView.convert(point, from: nil)
         return contentView.isFlipped
             ? inHosting
@@ -375,6 +393,7 @@ final class MainWindow: NSPanel {
     /// Whether the dock is hidden and done moving.
     private var isOutOfSight = false
     private lazy var slide = DockSlideAnimator(window: self)
+    private weak var scrolledFromEdge: NSView?
     private var lastAnchors: [CGRect?] = []
 
     /// Posted when the visible part of a dock moves or changes size, which
@@ -958,6 +977,9 @@ final class MainWindow: NSPanel {
         isPointerOnDock = false
         fullscreenRevealWorkItem?.cancel()
         fullscreenRevealWorkItem = nil
+        // The view hears of it later. Until then the tile would take the closed
+        // preview as a reason to show its label.
+        container?.updateHoveredTile()
         WindowPreviewWindowController.shared.pointerDidLeave(self)
         scheduleHideIfNeeded()
     }
@@ -1621,9 +1643,35 @@ final class MainWindow: NSPanel {
         container?.startPointerPolling()
     }
 
+    /// The tile under the pointer right now. `hoveredTileID` can be older, and
+    /// does not change while the button is down.
+    var tileUnderPointer: String? {
+        container?.tile(atScreenPoint: NSEvent.mouseLocation)
+    }
+
+    /// The pointer in the coordinates of the tiles' frames. Between the tiles
+    /// and the edge of the display it is the closest point on them.
+    var pointerOnTiles: CGPoint? {
+        container.map {
+            layout.tileRow.movedOntoTiles($0.dockPoint(fromWindowPoint: convertPoint(fromScreen: NSEvent.mouseLocation)))
+        }
+    }
+
+    /// For a click that is about to be used: it can come without a move that
+    /// led to it.
+    func updateHoveredTile() {
+        container?.updateHoveredTile()
+    }
+
     override func sendEvent(_ event: NSEvent) {
-        // A press can come without a move that led to it.
-        if event.type == .leftMouseDown { container?.updateHoveredTile(for: event) }
+        if event.type == .leftMouseDown {
+            container?.updateHoveredTile(for: event)
+            TilePressService.shared.press(layout.hoveredTileID.value.map(layout.sourceID(for:)))
+        }
+        if event.type == .scrollWheel, let target = edgeScrollTarget(for: event) {
+            target.scrollWheel(with: event)
+            return
+        }
         if let event = movedOntoTiles(event) {
             // From the start, so the event monitors of the tiles see it too.
             NSApp.sendEvent(event)
@@ -1641,6 +1689,14 @@ final class MainWindow: NSPanel {
             pointerDidMove()
             container?.startPointerPolling()
         }
+    }
+
+    /// The view for a scroll between the tiles and the edge of the display. A
+    /// gesture stays with the view it began on.
+    private func edgeScrollTarget(for event: NSEvent) -> NSView? {
+        let goesOn = !event.phase.isDisjoint(with: [.changed, .stationary, .ended, .cancelled]) || !event.momentumPhase.isEmpty
+        if !goesOn { scrolledFromEdge = container?.scrollTarget(atWindowPoint: event.locationInWindow) }
+        return scrolledFromEdge
     }
 
     /// A click or a drag between the tiles and the edge of the display, as if

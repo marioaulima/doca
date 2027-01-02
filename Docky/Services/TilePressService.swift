@@ -9,12 +9,8 @@
 //  layer side-steps SwiftUI's gesture-claim contest entirely — local
 //  monitors return the event unchanged so normal dispatch still happens.
 //
-//  Press identity is resolved via the tile's own `.onHover` state, not
-//  by hit-testing stored frames. SwiftUI's hover already accounts for
-//  `.scaleEffect` (magnification), so we always agree with the tile the
-//  user visually sees under the cursor — manual hit-testing against the
-//  unscaled layout frame would otherwise pick the next tile over when
-//  the hovered tile's magnified edge spills past its layout bounds.
+//  Which tile that is comes from the dock's window, which knows the tile under
+//  the pointer. A hover kept here as well could disagree with it.
 //
 
 import AppKit
@@ -30,12 +26,11 @@ final class TilePressService: ObservableObject {
     @Published private(set) var pressedTileID: String?
 
     private var monitor: Any?
-    private var hoveredTileID: String?
     private var releaseCheck: Timer?
 
     private init() {
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
-            self?.handle(event)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+            self?.release()
             return event
         }
     }
@@ -46,26 +41,9 @@ final class TilePressService: ObservableObject {
         }
     }
 
-    /// Called from `TileView.onHover`. The most recently entered tile is
-    /// the one that "owns" the cursor for press purposes.
-    func registerHover(tileID: String, isHovering: Bool) {
-        if isHovering {
-            hoveredTileID = tileID
-        } else {
-            clearHover(tileID: tileID)
-        }
-    }
-
-    func clearHover(tileID: String) {
-        if hoveredTileID == tileID {
-            hoveredTileID = nil
-        }
-        if pressedTileID == tileID {
-            release()
-        }
-    }
-
-    private func press(_ tileID: String?) {
+    /// The left button went down on this tile, or on none.
+    func press(_ tileID: String?) {
+        Self.logger.info("press tile=\(tileID ?? "nil", privacy: .public)")
         pressedTileID = tileID
         guard tileID != nil, releaseCheck == nil else { return }
         // The mouse-up goes elsewhere when a menu, a drag or another app takes
@@ -79,22 +57,14 @@ final class TilePressService: ObservableObject {
         releaseCheck = timer
     }
 
+    /// The pointer is not on this tile any more.
+    func release(_ tileID: String) {
+        if pressedTileID == tileID { release() }
+    }
+
     private func release() {
         releaseCheck?.invalidate()
         releaseCheck = nil
         if pressedTileID != nil { pressedTileID = nil }
-    }
-
-    private func handle(_ event: NSEvent) {
-        switch event.type {
-        case .leftMouseDown:
-            Self.logger.info("leftMouseDown hovered=\(self.hoveredTileID ?? "nil", privacy: .public) clickCount=\(event.clickCount, privacy: .public) modifiers=\(event.modifierFlags.rawValue, privacy: .public)")
-            press(hoveredTileID)
-        case .leftMouseUp:
-            Self.logger.info("leftMouseUp pressedTileID=\(self.pressedTileID ?? "nil", privacy: .public) clickCount=\(event.clickCount, privacy: .public)")
-            release()
-        default:
-            break
-        }
     }
 }

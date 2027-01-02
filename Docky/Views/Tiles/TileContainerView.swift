@@ -1307,8 +1307,8 @@ struct TileContainerView: View {
         scaleCarriedIcon(for: .waiting)
         // A pointer at rest sends no events, also when the row moves under it.
         let offer = DispatchWorkItem {
-            if let frame = tileFrames[tileID].map({ folderTargetFrame($0, isOffered: false) }),
-               screenFrame(of: frame)?.contains(NSEvent.mouseLocation) == true {
+            if let frame = tileFrames[tileID], let pointer = layout.window?.pointerOnTiles,
+               folderTargetFrame(frame, isOffered: false).contains(pointer) {
                 draggedAppFolderTargetTileID = tileID
                 scaleCarriedIcon(for: .ready)
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
@@ -1346,7 +1346,9 @@ struct TileContainerView: View {
     /// small slip to lose it.
     private func folderTargetFrame(_ frame: CGRect, isOffered: Bool) -> CGRect {
         let inset = isOffered ? 0.04 : 0.18
-        return frame.insetBy(dx: frame.width * inset, dy: frame.height * inset)
+        return position.isVertical
+            ? frame.insetBy(dx: 0, dy: frame.height * inset)
+            : frame.insetBy(dx: frame.width * inset, dy: 0)
     }
 
     /// Opens the place beside a tile the app may join. The tile itself has to
@@ -2046,8 +2048,7 @@ struct TileContainerView: View {
                 continue
             }
 
-            let targetFrame = frame.insetBy(dx: frame.width * 0.18, dy: frame.height * 0.18)
-            if targetFrame.contains(location) {
+            if folderTargetFrame(frame, isOffered: false).contains(location) {
                 return tile.id
             }
         }

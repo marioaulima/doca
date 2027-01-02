@@ -598,22 +598,23 @@ struct TileView: View {
                 if !isDragging { layout.scrollViewports[tile.id] = viewport }
             }
             .onChange(of: isHovering) { isHovering in
-                updateWidgetExpansionPresentation(isHovering: isHovering, sourceFrame: globalTileFrame)
+                updateWidgetExpansionPresentation(isHovering: isHovering)
             }
             .onDisappear {
                 widgetExpansionTask?.cancel()
                 widgetExpansionTask = nil
                 cancelWindowPreview()
                 isHovering = false
-                WidgetExpansionWindowController.shared.dismiss(sourceTileID: sourceID)
                 isTooltipPresented = false
                 isFolderPopoverPresented = false
                 isFolderListMenuPresented = false
                 isAppFolderPopoverPresented = false
                 isAppFolderListMenuPresented = false
                 isContextMenuPresented = false
+                // The icon that followed the pointer shares its ID with the tile.
+                guard !isDragging else { return }
+                WidgetExpansionWindowController.shared.dismiss(sourceTileID: sourceID)
                 WindowPreviewWindowController.shared.dismiss(sourceTileID: sourceID)
-                TilePressService.shared.clearHover(tileID: sourceID)
             }
             .onChange(of: isFolderPopoverPresented) { isPresented in
                 updateTooltipPresentation()
@@ -640,10 +641,7 @@ struct TileView: View {
             .onChange(of: activity.isDragged) { isDragged in
                 // The tile counts as hovered all the way, also when Escape sends
                 // its icon home while the pointer is somewhere else.
-                let pointer = NSEvent.mouseLocation, dock = layout.window?.frame ?? .zero
-                guard isDragged || globalTileFrame.contains(
-                    CGPoint(x: pointer.x - dock.minX, y: dock.maxY - pointer.y)
-                ) else { return }
+                guard isDragged || layout.window?.tileUnderPointer == tile.id else { return }
                 updateTooltipPresentation()
             }
             .onChange(of: activity.isSpringLoaded) { isSpringLoaded in
@@ -758,6 +756,19 @@ struct TileView: View {
             }
     }
 
+    private func folderForming(from app: AppTile) -> FolderForming {
+        FolderForming(
+            app: app,
+            join: folderJoin,
+            metrics: FolderTileMetrics(
+                tileSize: effectiveTileSize,
+                iconPadding: appliedTileIconPadding,
+                clipShape: preferences.effectiveTileClipShape
+            ),
+            cornerRadius: folderCornerRadius
+        )
+    }
+
     @ViewBuilder
     private var laidOutContent: some View {
         switch tile.content {
@@ -768,6 +779,7 @@ struct TileView: View {
                         width: max(0, proxy.size.width - contentInsets.width * 2),
                         height: max(0, proxy.size.height - contentInsets.height * 2)
                     )
+                    .modifier(folderForming(from: app))
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
             }
         case .appFolder, .launchpad, .startMenu, .widget, .smartStack:
@@ -785,16 +797,7 @@ struct TileView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .app(let app):
             displayedContent
-                .modifier(FolderForming(
-                    app: app,
-                    join: folderJoin,
-                    metrics: FolderTileMetrics(
-                        tileSize: effectiveTileSize,
-                        iconPadding: appliedTileIconPadding,
-                        clipShape: preferences.effectiveTileClipShape
-                    ),
-                    cornerRadius: folderCornerRadius
-                ))
+                .modifier(folderForming(from: app))
                 .padding(contentPaddingEdges, contentPadding)
         case .minimizedWindow, .spacer, .flexibleSpacer, .divider:
             displayedContent
@@ -1231,8 +1234,6 @@ struct TileView: View {
     private func updateHoverState(isHovering: Bool) {
         guard isHovering != self.isHovering else { return }
         self.isHovering = isHovering
-        // Right away, because a press can be the very next event.
-        TilePressService.shared.registerHover(tileID: sourceID, isHovering: isHovering)
         updateWindowPreviewPresentation(isHovering: isHovering)
         updateTooltipPresentation()
     }
@@ -1287,6 +1288,7 @@ struct TileView: View {
         )
         windowPreviewDelayTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
+            await dockArrival()
             guard !Task.isCancelled, self.isHovering else { return }
             isSwitchingPreview = false
             guard !isMouseDown else { return }
@@ -1298,6 +1300,14 @@ struct TileView: View {
                 dock: layout
             )
             updateTooltipPresentation()
+        }
+    }
+
+    /// Waits for a dock that still slides in. What opens beside a tile gets its
+    /// place once, from where the tile is at that moment.
+    private func dockArrival() async {
+        while !Task.isCancelled, layout.window?.isInPlace == false {
+            try? await Task.sleep(for: .milliseconds(16))
         }
     }
 
@@ -1354,7 +1364,7 @@ struct TileView: View {
         }
     }
 
-    private func updateWidgetExpansionPresentation(isHovering: Bool, sourceFrame: CGRect) {
+    private func updateWidgetExpansionPresentation(isHovering: Bool) {
         widgetExpansionTask?.cancel()
         widgetExpansionTask = nil
 
@@ -1371,12 +1381,13 @@ struct TileView: View {
 
         widgetExpansionTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(max(0, preferences.widgetHoverPreviewDelay)))
+            await dockArrival()
             guard !Task.isCancelled else { return }
             guard self.isHovering, !self.isContextMenuPresented, !self.status.isEditing, !isMouseDown else { return }
             WidgetExpansionWindowController.shared.present(
                 widget: widget,
                 sourceTileID: sourceID,
-                sourceFrame: sourceFrame,
+                sourceFrame: globalTileFrame,
                 cornerRadius: nonAppTileCornerRadius,
                 renderedSpan: expandableWidgetRenderedSpan,
                 dock: layout
