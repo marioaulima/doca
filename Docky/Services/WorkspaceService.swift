@@ -106,7 +106,7 @@ final class WorkspaceService: ObservableObject {
         minimizedWindowPreviews[window.windowIdentifier]
     }
 
-    func activateOrOpen(bundleIdentifier: String) {
+    func activateOrOpen(bundleIdentifier: String, leavesSpaceWhenFrontmost: Bool = true) {
         guard let runningApp = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first else {
             // Not running: launch it.
             if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) {
@@ -145,7 +145,7 @@ final class WorkspaceService: ObservableObject {
             }
         case .activate:
             // Activating the app that is already in front doesn't change Spaces.
-            if isFrontmost, let windowElsewhere,
+            if isFrontmost, leavesSpaceWhenFrontmost, let windowElsewhere,
                WindowRegistry.shared.bringForwardViaSLPS(pid: runningApp.processIdentifier, cgWindowID: windowElsewhere) {
                 return
             }
